@@ -1,0 +1,355 @@
+import Darwin
+import Foundation
+import ArchiveCore
+
+public actor SevenZipEngine: ArchiveEngine {
+    private let executableURL: URL
+    private let processRunner = ProcessRunner()
+    private let checksumService = ArchiveChecksumService()
+
+    public init(executableURL: URL? = nil) {
+        if let executableURL {
+            self.executableURL = executableURL
+        } else if let bundled = Bundle.main.url(forResource: "7zz", withExtension: nil, subdirectory: "Tools") {
+            self.executableURL = bundled
+        } else if let bundled = Bundle.main.url(forResource: "7zz", withExtension: nil) {
+            self.executableURL = bundled
+        } else if let environment = ProcessInfo.processInfo.environment["JUANSHU_7ZZ"] {
+            self.executableURL = URL(fileURLWithPath: environment)
+        } else if FileManager.default.isExecutableFile(atPath: "/usr/local/lib/juanshu/7zz") {
+            self.executableURL = URL(fileURLWithPath: "/usr/local/lib/juanshu/7zz")
+        } else {
+            self.executableURL = URL(fileURLWithPath: "/usr/local/bin/7zz")
+        }
+    }
+
+    public func listArchive(at url: URL, password: String?) async throws -> [ArchiveEntry] {
+        var arguments = ["l", "-slt", "-ba", "-sccUTF-8"]
+        arguments.append(contentsOf: Self.passwordArguments(password))
+        arguments.append(contentsOf: ["--", url.path])
+        let result = try await processRunner.run(executableURL: executableURL, arguments: arguments)
+        try Task.checkCancellation()
+        guard result.exitCode == 0 else { throw Self.mapFailure(result) }
+        let entries = try ArchiveListParser.parse(result.standardOutputText)
+        try ArchivePathValidator.validate(entries)
+        return entries
+    }
+
+    public func extractEntry(_ entry: ArchiveEntry, from archiveURL: URL, password: String?, to destinationURL: URL, maximumSize: UInt64) async throws {
+        try FileManager.default.createDirectory(at: destinationURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let writer = try PreviewFileWriter(destinationURL: destinationURL, maximumSize: maximumSize)
+        var arguments = ["x", "-so", "-spd"]
+        arguments.append(contentsOf: Self.passwordArguments(password))
+        arguments.append(contentsOf: ["--", archiveURL.path, entry.path])
+        let result = try await processRunner.run(
+            executableURL: executableURL,
+            arguments: arguments,
+            captureStandardOutput: false,
+            onStandardOutput: { writer.append($0) }
+        )
+        try writer.finish()
+        try Task.checkCancellation()
+        guard result.exitCode == 0 else { throw Self.mapFailure(result) }
+    }
+
+    public func extractAll(from archiveURL: URL, password: String?, to destinationURL: URL) async throws {
+        try await extractAll(from: archiveURL, password: password, to: destinationURL, options: .default, onProgress: nil)
+    }
+
+    public func extractAll(
+        from archiveURL: URL,
+        password: String?,
+        to destinationURL: URL,
+        options: ArchiveExtractionOptions,
+        onProgress: ArchiveProgressHandler?
+    ) async throws {
+        try FileManager.default.createDirectory(at: destinationURL, withIntermediateDirectories: true)
+        let estimator = ArchiveProgressEstimator()
+        let parser = SevenZipProgressParser()
+        var arguments = ["x", "-y", "-bsp1", "-bso1"]
+        arguments.append(contentsOf: Self.passwordArguments(password))
+        arguments.append(contentsOf: ["-o\(destinationURL.path)", "--", archiveURL.path])
+        let result = try await processRunner.run(
+            executableURL: executableURL,
+            arguments: arguments,
+            captureStandardOutput: false,
+            onStandardOutput: { data in
+                let fraction = parser.consume(data)
+                if fraction > 0 { onProgress?(estimator.update(fraction)) }
+                return true
+            }
+        )
+        try Task.checkCancellation()
+        guard result.exitCode == 0 else { throw Self.mapFailure(result) }
+        try ArchivePathValidator.validateExtractedTree(at: destinationURL)
+        onProgress?(estimator.finish())
+    }
+
+    public func createArchive(
+        format: ArchiveFormat,
+        inputURLs: [URL],
+        outputURL: URL,
+        compressionLevel: Int,
+        password: String?,
+        encryptHeaders: Bool
+    ) async throws {
+        _ = try await createArchive(
+            format: format,
+            inputURLs: inputURLs,
+            outputURL: outputURL,
+            options: ArchiveCreationOptions(
+                compressionLevel: compressionLevel,
+                password: password,
+                encryptHeaders: encryptHeaders,
+                testAfterCreation: false
+            ),
+            onProgress: nil
+        )
+    }
+
+    public func createArchive(
+        format: ArchiveFormat,
+        inputURLs: [URL],
+        outputURL: URL,
+        options: ArchiveCreationOptions,
+        onProgress: ArchiveProgressHandler?
+    ) async throws -> ArchiveCreationResult {
+        guard format != .rar else { throw ArchiveError.unsupportedFormat }
+        guard !inputURLs.isEmpty else { throw ArchiveError.fileNotFound }
+        let fileManager = FileManager.default
+        let outputDirectory = outputURL.standardizedFileURL.deletingLastPathComponent()
+        try fileManager.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
+        guard !fileManager.fileExists(atPath: outputURL.path) else { throw ArchiveError.collision(outputURL.lastPathComponent) }
+        guard !Self.hasExistingVolumes(for: outputURL, in: outputDirectory) else { throw ArchiveError.collision(outputURL.lastPathComponent) }
+
+        let manifest = try ArchiveCreationEnumerator.enumerate(
+            inputURLs: inputURLs,
+            rules: options.filters,
+            ignoredURLs: [outputURL]
+        )
+        guard manifest.includedFileCount > 0 else { throw ArchiveError.allFilesFiltered }
+
+        let stagingRoot = outputDirectory.appendingPathComponent(".JuanshuStaging", isDirectory: true)
+        let stagingURL = stagingRoot.appendingPathComponent("\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)", isDirectory: true)
+        let payloadURL = stagingURL.appendingPathComponent("payload", isDirectory: true)
+        try fileManager.createDirectory(at: payloadURL, withIntermediateDirectories: true)
+        defer {
+            try? fileManager.removeItem(at: stagingURL)
+            ArchiveExtractor.cleanupStaging(in: outputDirectory)
+        }
+
+        for item in manifest.included.sorted(by: {
+            if $0.isDirectory != $1.isDirectory { return $0.isDirectory }
+            return $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending
+        }) {
+            try Task.checkCancellation()
+            let destination = payloadURL.appendingPathComponent(item.relativePath)
+            if item.isDirectory {
+                try fileManager.createDirectory(at: destination, withIntermediateDirectories: true)
+            } else {
+                try fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Self.copyOrClone(from: item.url, to: destination)
+            }
+        }
+
+        let temporaryURL = outputDirectory.appendingPathComponent(".\(outputURL.lastPathComponent).juanshu-\(UUID().uuidString).tmp")
+        defer { try? fileManager.removeItem(at: temporaryURL) }
+
+        var arguments = ["a", "-t\(Self.sevenZipType(format))", "-mx=\(options.compressionLevel)", "-y", "-bsp1", "-bso1"]
+        if let password = options.password, !password.isEmpty {
+            arguments.append("-p\(password)")
+            if format == .zip {
+                arguments.append("-mem=AES256")
+            } else if format == .sevenZip, options.encryptHeaders {
+                arguments.append("-mhe=on")
+            }
+        }
+        if format == .sevenZip {
+            arguments.append(options.solid ? "-ms=on" : "-ms=off")
+            if options.dictionarySizeBytes > 0 {
+                arguments.append("-md=\(Self.sevenZipSize(options.dictionarySizeBytes))")
+            }
+        }
+        if options.threadCount > 0, format != .tar {
+            arguments.append("-mmt=\(options.threadCount)")
+        }
+        if options.volumeSizeBytes > 0, format != .tar {
+            arguments.append("-v\(options.volumeSizeBytes)b")
+        }
+        arguments.append(temporaryURL.path)
+        arguments.append("--")
+        let rootNames = Set(manifest.included.map { $0.relativePath.split(separator: "/").first.map(String.init) ?? $0.relativePath })
+        arguments.append(contentsOf: rootNames.sorted())
+
+        let estimator = ArchiveProgressEstimator()
+        let parser = SevenZipProgressParser()
+        let result = try await processRunner.run(
+            executableURL: executableURL,
+            arguments: arguments,
+            captureStandardOutput: false,
+            currentDirectoryURL: payloadURL,
+            onStandardOutput: { data in
+                let fraction = parser.consume(data)
+                if fraction > 0 { onProgress?(estimator.update(fraction)) }
+                return true
+            }
+        )
+        try Task.checkCancellation()
+        guard result.exitCode == 0 else { throw Self.mapFailure(result) }
+        onProgress?(estimator.update(0.95))
+
+        let producedURLs = try Self.producedURLs(temporaryPrefix: temporaryURL.lastPathComponent, in: outputDirectory)
+        guard !producedURLs.isEmpty else { throw ArchiveError.corruptedArchive }
+        var finalURLs: [URL] = []
+        do {
+            for produced in producedURLs {
+                let suffix = String(produced.lastPathComponent.dropFirst(temporaryURL.lastPathComponent.count))
+                let finalURL = outputDirectory.appendingPathComponent(outputURL.lastPathComponent + suffix)
+                guard !fileManager.fileExists(atPath: finalURL.path) else { throw ArchiveError.collision(finalURL.lastPathComponent) }
+                try fileManager.moveItem(at: produced, to: finalURL)
+                finalURLs.append(finalURL)
+            }
+        } catch {
+            for url in finalURLs { try? fileManager.removeItem(at: url) }
+            throw error
+        }
+        finalURLs.sort { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+
+        var tested = false
+        if options.testAfterCreation, let first = finalURLs.first {
+            try await testArchive(at: first, password: options.password, onProgress: onProgress)
+            tested = true
+        }
+        onProgress?(ArchiveProgress(fractionCompleted: 1, estimatedSecondsRemaining: 0))
+        return ArchiveCreationResult(outputURLs: finalURLs, manifest: manifest, tested: tested)
+    }
+
+    public func testArchive(at url: URL, password: String?, onProgress: ArchiveProgressHandler?) async throws {
+        let estimator = ArchiveProgressEstimator()
+        let parser = SevenZipProgressParser()
+        var arguments = ["t", "-y", "-bsp1", "-bso1"]
+        arguments.append(contentsOf: Self.passwordArguments(password))
+        arguments.append(contentsOf: ["--", url.path])
+        let result = try await processRunner.run(
+            executableURL: executableURL,
+            arguments: arguments,
+            captureStandardOutput: false,
+            onStandardOutput: { data in
+                let fraction = parser.consume(data)
+                if fraction > 0 { onProgress?(estimator.update(fraction)) }
+                return true
+            }
+        )
+        try Task.checkCancellation()
+        guard result.exitCode == 0 else { throw Self.mapFailure(result) }
+        onProgress?(estimator.finish())
+    }
+
+    public func checksum(at url: URL, onProgress: ArchiveProgressHandler?) async throws -> ArchiveChecksumResult {
+        try await checksumService.checksum(at: url, onProgress: onProgress)
+    }
+
+    private static func copyOrClone(from source: URL, to destination: URL) throws {
+        let status = source.path.withCString { sourcePath in
+            destination.path.withCString { destinationPath in
+                clonefile(sourcePath, destinationPath, 0)
+            }
+        }
+        if status == 0 { return }
+        try FileManager.default.copyItem(at: source, to: destination)
+    }
+
+    private static func producedURLs(temporaryPrefix: String, in directory: URL) throws -> [URL] {
+        let contents = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        return contents.filter { $0.lastPathComponent == temporaryPrefix || $0.lastPathComponent.hasPrefix(temporaryPrefix + ".") }
+            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+    }
+
+    private static func hasExistingVolumes(for outputURL: URL, in directory: URL) -> Bool {
+        guard let contents = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return false }
+        let prefix = outputURL.lastPathComponent + "."
+        return contents.contains { name in
+            let suffix = String(name.dropFirst(prefix.count))
+            return name.hasPrefix(prefix) && suffix.count == 3 && suffix.allSatisfy(\.isNumber)
+        }
+    }
+
+    private static func sevenZipSize(_ bytes: UInt64) -> String {
+        if bytes >= 1024 * 1024 * 1024 { return "\(max(1, bytes / (1024 * 1024 * 1024)))g" }
+        if bytes >= 1024 * 1024 { return "\(max(1, bytes / (1024 * 1024)))m" }
+        return "\(max(1, bytes / 1024))k"
+    }
+
+    private static func sevenZipType(_ format: ArchiveFormat) -> String {
+        switch format {
+        case .zip: "zip"
+        case .tar: "tar"
+        case .sevenZip: "7z"
+        case .rar: "rar"
+        }
+    }
+
+    private static func passwordArguments(_ password: String?) -> [String] {
+        guard let password, !password.isEmpty else { return [] }
+        return ["-p\(password)"]
+    }
+
+    private static func mapFailure(_ result: ProcessResult) -> ArchiveError {
+        let message = (result.standardErrorText + "\n" + result.standardOutputText).lowercased()
+        if message.contains("break signaled") {
+            return .passwordRequired
+        }
+        if message.contains("wrong password") || message.contains("can't open encrypted archive") || message.contains("can not open encrypted archive") || message.contains("encrypted archive") && message.contains("password") {
+            return .incorrectPassword
+        }
+        if message.contains("no space left") || message.contains("disk full") {
+            return .insufficientDiskSpace
+        }
+        if message.contains("data error") || message.contains("unexpected end") || message.contains("headers error") || message.contains("crc failed") || message.contains("can not open the file as archive") || message.contains("cannot open the file as archive") || message.contains("is not archive") {
+            return .corruptedArchive
+        }
+        if message.contains("unsupported") || message.contains("not implemented") {
+            return .unsupportedFormat
+        }
+        return .processFailed(result.exitCode, result.standardErrorText.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+}
+
+final class PreviewFileWriter: @unchecked Sendable {
+    private let lock = NSLock()
+    private let handle: FileHandle
+    private let maximumSize: UInt64
+    private var size: UInt64 = 0
+    private var failure: (any Error)?
+
+    init(destinationURL: URL, maximumSize: UInt64) throws {
+        FileManager.default.createFile(atPath: destinationURL.path, contents: nil)
+        self.handle = try FileHandle(forWritingTo: destinationURL)
+        self.maximumSize = maximumSize
+    }
+
+    func append(_ data: Data) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard failure == nil else { return false }
+        guard UInt64(data.count) <= maximumSize - size else {
+            failure = ArchiveError.sizeLimitExceeded
+            return false
+        }
+        do {
+            try handle.write(contentsOf: data)
+            size += UInt64(data.count)
+            return true
+        } catch {
+            failure = error
+            return false
+        }
+    }
+
+    func finish() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try? handle.close()
+        if let failure { throw failure }
+    }
+}

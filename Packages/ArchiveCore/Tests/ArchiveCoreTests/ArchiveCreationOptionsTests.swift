@@ -1,0 +1,69 @@
+import Foundation
+import Testing
+@testable import ArchiveCore
+
+@Suite("ArchiveCreationEnumerator")
+struct ArchiveCreationEnumeratorTests {
+    @Test func privacyDefaultsExcludeMetadataAndCountContents() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let root = directory.appendingPathComponent("payload", isDirectory: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("__MACOSX"), withIntermediateDirectories: true)
+        try "keep".write(to: root.appendingPathComponent("keep.txt"), atomically: true, encoding: .utf8)
+        try "drop".write(to: root.appendingPathComponent(".DS_Store"), atomically: true, encoding: .utf8)
+        try "drop".write(to: root.appendingPathComponent("._keep.txt"), atomically: true, encoding: .utf8)
+        try "drop".write(to: root.appendingPathComponent("__MACOSX/._keep.txt"), atomically: true, encoding: .utf8)
+
+        let manifest = try ArchiveCreationEnumerator.enumerate(inputURLs: [root], rules: .privacyDefaults)
+        #expect(manifest.includedFileCount == 1)
+        #expect(manifest.excludedFileCount == 3)
+        #expect(manifest.included.contains { $0.relativePath == "payload/keep.txt" })
+        #expect(!manifest.included.contains { $0.relativePath.contains("__MACOSX") })
+    }
+
+    @Test func customRulesExcludeByPathSizeAndExtension() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let root = directory.appendingPathComponent("payload", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data(repeating: 1, count: 100).write(to: root.appendingPathComponent("large.bin"))
+        try "tiny".write(to: root.appendingPathComponent("small.tmp"), atomically: true, encoding: .utf8)
+        try "keep".write(to: root.appendingPathComponent("keep.txt"), atomically: true, encoding: .utf8)
+
+        let rules = ArchiveFilterRuleSet(rules: [
+            ArchiveFilterRule(kind: .pathExtension, value: "tmp"),
+            ArchiveFilterRule(kind: .maximumSize, value: "50")
+        ], excludeMetadata: false)
+        let manifest = try ArchiveCreationEnumerator.enumerate(inputURLs: [root], rules: rules)
+        #expect(manifest.includedFileCount == 1)
+        #expect(manifest.included.first { !$0.isDirectory }?.relativePath == "payload/keep.txt")
+        #expect(manifest.excludedFileCount == 2)
+    }
+
+    @Test func rejectingSymlinkedInputDoesNotEscape() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let external = directory.appendingPathComponent("external.txt")
+        try "secret".write(to: external, atomically: true, encoding: .utf8)
+        let link = directory.appendingPathComponent("link.txt")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: external)
+
+        #expect(throws: ArchiveError.unsupportedEntryType("link.txt")) {
+            try ArchiveCreationEnumerator.enumerate(inputURLs: [link], rules: .privacyDefaults)
+        }
+    }
+}
+
+@Suite("CompressionPreset")
+struct CompressionPresetTests {
+    @Test func formatSpecificPresets() {
+        #expect(CompressionPreset.presets(for: .zip).map(\.compressionLevel) == [0, 6, 9])
+        #expect(CompressionPreset.presets(for: .tar).count == 1)
+        #expect(CompressionPreset.presets(for: .sevenZip).contains { $0.solid && $0.volumeSizeBytes > 0 })
+        #expect(CompressionPreset.presets(for: .rar).isEmpty)
+    }
+}

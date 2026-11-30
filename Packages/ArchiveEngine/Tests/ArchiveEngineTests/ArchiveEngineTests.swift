@@ -1,0 +1,463 @@
+import Foundation
+import Testing
+@testable import ArchiveEngine
+@testable import ArchiveCore
+
+@Suite("SevenZipEngine")
+struct SevenZipEngineTests {
+    @Test func previewWriterRejectsDataBeyondLimit() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let writer = try PreviewFileWriter(destinationURL: directory.appendingPathComponent("preview.bin"), maximumSize: 4)
+
+        #expect(writer.append(Data("1234".utf8)))
+        #expect(!writer.append(Data("5".utf8)))
+        #expect(throws: ArchiveError.sizeLimitExceeded) {
+            try writer.finish()
+        }
+    }
+
+    @Test func zipRoundTrip() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let first = directory.appendingPathComponent("a.txt")
+        let second = directory.appendingPathComponent("b.txt")
+        try "alpha".write(to: first, atomically: true, encoding: .utf8)
+        try "beta".write(to: second, atomically: true, encoding: .utf8)
+
+        let engine = SevenZipEngine(executableURL: sevenZipExecutableURL())
+        let archive = directory.appendingPathComponent("sample.zip")
+        try await engine.createArchive(format: .zip, inputURLs: [first, second], outputURL: archive, compressionLevel: 5, password: nil, encryptHeaders: false)
+
+        let entries = try await engine.listArchive(at: archive, password: nil)
+        #expect(Set(entries.map(\.name)) == ["a.txt", "b.txt"])
+
+        let output = directory.appendingPathComponent("output", isDirectory: true)
+        try await engine.extractAll(from: archive, password: nil, to: output)
+        #expect(try String(contentsOf: output.appendingPathComponent("a.txt"), encoding: .utf8) == "alpha")
+        #expect(try String(contentsOf: output.appendingPathComponent("b.txt"), encoding: .utf8) == "beta")
+        _ = try runCommand("/usr/bin/unzip", arguments: ["-t", archive.path])
+    }
+
+    @Test func tarRoundTrip() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let input = directory.appendingPathComponent("note.txt")
+        try "tar content".write(to: input, atomically: true, encoding: .utf8)
+        let engine = SevenZipEngine(executableURL: sevenZipExecutableURL())
+        let archive = directory.appendingPathComponent("sample.tar")
+        try await engine.createArchive(format: .tar, inputURLs: [input], outputURL: archive, compressionLevel: 5, password: nil, encryptHeaders: false)
+
+        let entries = try await engine.listArchive(at: archive, password: nil)
+        #expect(entries.first?.name == "note.txt")
+        let output = directory.appendingPathComponent("output", isDirectory: true)
+        try await engine.extractAll(from: archive, password: nil, to: output)
+        #expect(try String(contentsOf: output.appendingPathComponent("note.txt"), encoding: .utf8) == "tar content")
+        _ = try runCommand("/usr/bin/tar", arguments: ["-tf", archive.path])
+    }
+
+    @Test func zipAESRequiresCorrectPassword() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let input = directory.appendingPathComponent("secret.txt")
+        try "classified".write(to: input, atomically: true, encoding: .utf8)
+        let engine = SevenZipEngine(executableURL: sevenZipExecutableURL())
+        let archive = directory.appendingPathComponent("secret.zip")
+        try await engine.createArchive(format: .zip, inputURLs: [input], outputURL: archive, compressionLevel: 5, password: "correct horse", encryptHeaders: false)
+
+        let unauthenticatedEntries = try await engine.listArchive(at: archive, password: nil)
+        #expect(unauthenticatedEntries.first?.isEncrypted == true)
+        await #expect(throws: ArchiveError.passwordRequired) {
+            try await engine.extractAll(from: archive, password: nil, to: directory.appendingPathComponent("no-password-output"))
+        }
+        await #expect(throws: ArchiveError.incorrectPassword) {
+            try await engine.extractAll(from: archive, password: "wrong", to: directory.appendingPathComponent("wrong-output"))
+        }
+        let entries = try await engine.listArchive(at: archive, password: "correct horse")
+        #expect(entries.first?.name == "secret.txt")
+        let output = directory.appendingPathComponent("output", isDirectory: true)
+        try await engine.extractAll(from: archive, password: "correct horse", to: output)
+        #expect(try String(contentsOf: output.appendingPathComponent("secret.txt"), encoding: .utf8) == "classified")
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["JUANSHU_TEST_RAR"] != nil))
+    func rarReadOnlyRoundTrip() async throws {
+        let samplePath = try #require(ProcessInfo.processInfo.environment["JUANSHU_TEST_RAR"])
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let engine = SevenZipEngine(executableURL: sevenZipExecutableURL())
+        let entries = try await engine.listArchive(at: URL(fileURLWithPath: samplePath), password: nil)
+        #expect(!entries.isEmpty)
+        let entry = try #require(entries.first)
+        let preview = directory.appendingPathComponent("preview.txt")
+        try await engine.extractEntry(entry, from: URL(fileURLWithPath: samplePath), password: nil, to: preview, maximumSize: 1024)
+        #expect(try Data(contentsOf: preview).isEmpty)
+
+        let output = directory.appendingPathComponent("output", isDirectory: true)
+        try await engine.extractAll(from: URL(fileURLWithPath: samplePath), password: nil, to: output)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: output.path).isEmpty == false)
+    }
+
+    @Test func corruptedArchiveIsMapped() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let archive = directory.appendingPathComponent("broken.zip")
+        try Data("not an archive".utf8).write(to: archive)
+
+        await #expect(throws: ArchiveError.corruptedArchive) {
+            try await SevenZipEngine(executableURL: sevenZipExecutableURL()).listArchive(at: archive, password: nil)
+        }
+    }
+
+    @Test func excessiveCompressionRatioIsRejectedBeforeExtraction() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let input = directory.appendingPathComponent("zeros.bin")
+        try Data(repeating: 0, count: 1024 * 1024).write(to: input)
+        let engine = SevenZipEngine(executableURL: sevenZipExecutableURL())
+        let archive = directory.appendingPathComponent("bomb.zip")
+        try await engine.createArchive(format: .zip, inputURLs: [input], outputURL: archive, compressionLevel: 9, password: nil, encryptHeaders: false)
+        await #expect(throws: ArchiveError.compressionRatioExceeded) {
+            _ = try await engine.listArchive(at: archive, password: nil)
+        }
+        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent(".JuanshuStaging").path))
+    }
+
+    @Test func cancellationForceKillsUnresponsiveProcess() async throws {
+        let runner = ProcessRunner()
+        let start = ContinuousClock.now
+        let task = Task {
+            try await runner.run(
+                executableURL: URL(fileURLWithPath: "/usr/bin/perl"),
+                arguments: ["-e", "$SIG{TERM} = 'IGNORE'; sleep 60;"]
+            )
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        task.cancel()
+        let result = try await task.value
+        #expect(result.exitCode != 0)
+        #expect(start.duration(to: .now) < .seconds(5))
+    }
+
+    @Test func singleFileWithSurroundingSpacesRoundTrips() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let input = directory.appendingPathComponent(" spaced name .txt")
+        try "spaced".write(to: input, atomically: true, encoding: .utf8)
+        let engine = SevenZipEngine(executableURL: sevenZipExecutableURL())
+        let archive = directory.appendingPathComponent("spaces.zip")
+        try await engine.createArchive(format: .zip, inputURLs: [input], outputURL: archive, compressionLevel: 5, password: nil, encryptHeaders: false)
+        let entries = try await engine.listArchive(at: archive, password: nil)
+        #expect(entries.first?.path == " spaced name .txt")
+
+        let output = directory.appendingPathComponent("output", isDirectory: true)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        let result = try await ArchiveExtractor(engine: engine).extract(archiveURL: archive, entries: entries, password: nil, destinationDirectory: output)
+        #expect(result.finalURL.lastPathComponent == " spaced name .txt")
+        #expect(try String(contentsOf: result.finalURL, encoding: .utf8) == "spaced")
+    }
+
+    @Test func inheritedOutputPipesHaveBoundedDrainTimeout() async throws {
+        let start = ContinuousClock.now
+        let result = try await ProcessRunner().run(
+            executableURL: URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", "sleep 30 &"]
+        )
+        #expect(result.exitCode == 0)
+        #expect(start.duration(to: .now) < .seconds(8))
+    }
+
+    @Test func encryptedSevenZipRequiresCorrectPassword() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let input = directory.appendingPathComponent("secret.txt")
+        try "classified".write(to: input, atomically: true, encoding: .utf8)
+        let engine = SevenZipEngine(executableURL: sevenZipExecutableURL())
+        let archive = directory.appendingPathComponent("secret.7z")
+        try await engine.createArchive(format: .sevenZip, inputURLs: [input], outputURL: archive, compressionLevel: 5, password: "correct horse", encryptHeaders: true)
+
+        await #expect(throws: ArchiveError.passwordRequired) {
+            try await engine.listArchive(at: archive, password: nil)
+        }
+        let entries = try await engine.listArchive(at: archive, password: "correct horse")
+        #expect(entries.first?.name == "secret.txt")
+        await #expect(throws: ArchiveError.incorrectPassword) {
+            try await engine.listArchive(at: archive, password: "wrong")
+        }
+        let output = directory.appendingPathComponent("output", isDirectory: true)
+        try await engine.extractAll(from: archive, password: "correct horse", to: output)
+        #expect(try String(contentsOf: output.appendingPathComponent("secret.txt"), encoding: .utf8) == "classified")
+        await #expect(throws: ArchiveError.incorrectPassword) {
+            try await engine.extractAll(from: archive, password: "wrong", to: directory.appendingPathComponent("wrong-output"))
+        }
+    }
+}
+
+@Suite("ArchiveExtractor")
+struct ArchiveExtractorTests {
+    @Test func flatArchiveCreatesUniqueWrapperAndCleansStaging() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let first = directory.appendingPathComponent("a.txt")
+        let second = directory.appendingPathComponent("b.txt")
+        try "alpha".write(to: first, atomically: true, encoding: .utf8)
+        try "beta".write(to: second, atomically: true, encoding: .utf8)
+        let engine = SevenZipEngine(executableURL: sevenZipExecutableURL())
+        let archive = directory.appendingPathComponent("sample.zip")
+        try await engine.createArchive(format: .zip, inputURLs: [first, second], outputURL: archive, compressionLevel: 5, password: nil, encryptHeaders: false)
+        let entries = try await engine.listArchive(at: archive, password: nil)
+        let extractor = ArchiveExtractor(engine: engine)
+
+        let firstResult = try await extractor.extract(archiveURL: archive, entries: entries, password: nil, destinationDirectory: directory)
+        #expect(firstResult.finalURL.lastPathComponent == "sample")
+        #expect(try String(contentsOf: firstResult.finalURL.appendingPathComponent("a.txt"), encoding: .utf8) == "alpha")
+
+        let secondResult = try await extractor.extract(archiveURL: archive, entries: entries, password: nil, destinationDirectory: directory)
+        #expect(secondResult.finalURL.lastPathComponent == "sample 2")
+        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent(".JuanshuStaging").path))
+    }
+
+    @Test func singleFileKeepsBothOnCollision() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let sourceDirectory = directory.appendingPathComponent("source", isDirectory: true)
+        try FileManager.default.createDirectory(at: sourceDirectory, withIntermediateDirectories: true)
+        let input = sourceDirectory.appendingPathComponent("note.txt")
+        try "new".write(to: input, atomically: true, encoding: .utf8)
+        try "old".write(to: directory.appendingPathComponent("note.txt"), atomically: true, encoding: .utf8)
+        let engine = SevenZipEngine(executableURL: sevenZipExecutableURL())
+        let archive = directory.appendingPathComponent("notes.zip")
+        try await engine.createArchive(format: .zip, inputURLs: [input], outputURL: archive, compressionLevel: 5, password: nil, encryptHeaders: false)
+        let entries = try await engine.listArchive(at: archive, password: nil)
+
+        let result = try await ArchiveExtractor(engine: engine).extract(archiveURL: archive, entries: entries, password: nil, destinationDirectory: directory)
+        #expect(result.finalURL.lastPathComponent == "note 2.txt")
+        #expect(try String(contentsOf: directory.appendingPathComponent("note.txt"), encoding: .utf8) == "old")
+        #expect(try String(contentsOf: result.finalURL, encoding: .utf8) == "new")
+    }
+
+    @Test func extractedItemsHaveArchiveACLsRemoved() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let input = directory.appendingPathComponent("note.txt")
+        try "safe".write(to: input, atomically: true, encoding: .utf8)
+        let archiveURL = directory.appendingPathComponent("notes.zip")
+        let entries = [ArchiveEntry(path: "note.txt", isDirectory: false, size: 4)]
+        let engine = ACLInjectingEngine(sourceURL: input)
+
+        let result = try await ArchiveExtractor(engine: engine).extract(archiveURL: archiveURL, entries: entries, password: nil, destinationDirectory: directory)
+        let resultListing = try runCommand("/bin/ls", arguments: ["-lde", result.finalURL.path])
+        #expect(!resultListing.contains("0: user:daemon:"))
+        #expect(try String(contentsOf: result.finalURL, encoding: .utf8) == "safe")
+    }
+
+    @Test func extractedSymbolicLinkIsRejectedBeforeSanitization() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let external = directory.appendingPathComponent("external.txt")
+        try "outside".write(to: external, atomically: true, encoding: .utf8)
+        let entries = [ArchiveEntry(path: "link", isDirectory: false, size: 0)]
+
+        await #expect(throws: ArchiveError.unsupportedEntryType("link")) {
+            try await ArchiveExtractor(engine: SymlinkInjectingEngine(destinationPath: external.path)).extract(
+                archiveURL: directory.appendingPathComponent("malicious.zip"),
+                entries: entries,
+                password: nil,
+                destinationDirectory: directory
+            )
+        }
+        #expect(try String(contentsOf: external, encoding: .utf8) == "outside")
+        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent(".JuanshuStaging").path))
+    }
+
+    @Test func cancellationStopsExtractionAndCleansStaging() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let engine = BlockingEngine()
+        let entries = [ArchiveEntry(path: "note.txt", isDirectory: false, size: 1)]
+        let task = Task {
+            try await ArchiveExtractor(engine: engine).extract(
+                archiveURL: directory.appendingPathComponent("notes.zip"),
+                entries: entries,
+                password: nil,
+                destinationDirectory: directory
+            )
+        }
+
+        await engine.waitForStart()
+        task.cancel()
+        await #expect(throws: ArchiveError.cancelled) {
+            try await task.value
+        }
+        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent(".JuanshuStaging").path))
+    }
+
+    @Test func cleanupStagingPreservesLiveTasks() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let root = directory.appendingPathComponent(".JuanshuStaging", isDirectory: true)
+        let active = root.appendingPathComponent("\(ProcessInfo.processInfo.processIdentifier)-active", isDirectory: true)
+        let stale = root.appendingPathComponent("\(Int32.max)-stale", isDirectory: true)
+        try FileManager.default.createDirectory(at: active, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: stale, withIntermediateDirectories: true)
+
+        ArchiveExtractor.cleanupStaging(in: directory)
+
+        #expect(FileManager.default.fileExists(atPath: active.path))
+        #expect(!FileManager.default.fileExists(atPath: stale.path))
+    }
+
+    @Test func extractionFailurePreservesOtherLiveStagingTask() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let root = directory.appendingPathComponent(".JuanshuStaging", isDirectory: true)
+        let active = root.appendingPathComponent("\(ProcessInfo.processInfo.processIdentifier)-active", isDirectory: true)
+        try FileManager.default.createDirectory(at: active, withIntermediateDirectories: true)
+        let entries = [ArchiveEntry(path: "note.txt", isDirectory: false, size: 1)]
+
+        do {
+            _ = try await ArchiveExtractor(engine: NoOutputEngine()).extract(
+                archiveURL: directory.appendingPathComponent("notes.zip"),
+                entries: entries,
+                password: nil,
+                destinationDirectory: directory
+            )
+            Issue.record("Expected extraction to fail because the engine produced no file")
+        } catch {}
+
+        #expect(FileManager.default.fileExists(atPath: active.path))
+    }
+
+    @Test func failedReplaceRestoresOriginalFile() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let target = directory.appendingPathComponent("note.txt")
+        try "original".write(to: target, atomically: true, encoding: .utf8)
+        let entries = [ArchiveEntry(path: "note.txt", isDirectory: false, size: 1)]
+
+        do {
+            _ = try await ArchiveExtractor(engine: NoOutputEngine()).extract(
+                archiveURL: directory.appendingPathComponent("notes.zip"),
+                entries: entries,
+                password: nil,
+                destinationDirectory: directory,
+                collisionPolicy: .replace
+            )
+            Issue.record("Expected extraction to fail because the engine produced no file")
+        } catch {}
+
+        #expect(try String(contentsOf: target, encoding: .utf8) == "original")
+        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent(".JuanshuStaging").path))
+    }
+}
+
+private actor NoOutputEngine: ArchiveEngine {
+    func extractAll(from archiveURL: URL, password: String?, to destinationURL: URL) async throws {}
+    func listArchive(at url: URL, password: String?) async throws -> [ArchiveEntry] { [] }
+    func extractEntry(_ entry: ArchiveEntry, from archiveURL: URL, password: String?, to destinationURL: URL, maximumSize: UInt64) async throws {}
+    func createArchive(format: ArchiveFormat, inputURLs: [URL], outputURL: URL, compressionLevel: Int, password: String?, encryptHeaders: Bool) async throws {}
+}
+
+private actor SymlinkInjectingEngine: ArchiveEngine {
+    let destinationPath: String
+
+    init(destinationPath: String) { self.destinationPath = destinationPath }
+
+    func extractAll(from archiveURL: URL, password: String?, to destinationURL: URL) async throws {
+        try FileManager.default.createDirectory(at: destinationURL, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            atPath: destinationURL.appendingPathComponent("link").path,
+            withDestinationPath: destinationPath
+        )
+    }
+
+    func listArchive(at url: URL, password: String?) async throws -> [ArchiveEntry] { [] }
+    func extractEntry(_ entry: ArchiveEntry, from archiveURL: URL, password: String?, to destinationURL: URL, maximumSize: UInt64) async throws {}
+    func createArchive(format: ArchiveFormat, inputURLs: [URL], outputURL: URL, compressionLevel: Int, password: String?, encryptHeaders: Bool) async throws {}
+}
+
+private actor BlockingEngine: ArchiveEngine {
+    private let (starts, startContinuation) = AsyncStream<Void>.makeStream()
+
+    func waitForStart() async {
+        for await _ in starts { return }
+    }
+
+    func extractAll(from archiveURL: URL, password: String?, to destinationURL: URL) async throws {
+        startContinuation.yield()
+        try await Task.sleep(for: .seconds(60))
+    }
+
+    func listArchive(at url: URL, password: String?) async throws -> [ArchiveEntry] { [] }
+    func extractEntry(_ entry: ArchiveEntry, from archiveURL: URL, password: String?, to destinationURL: URL, maximumSize: UInt64) async throws {}
+    func createArchive(format: ArchiveFormat, inputURLs: [URL], outputURL: URL, compressionLevel: Int, password: String?, encryptHeaders: Bool) async throws {}
+}
+
+private actor ACLInjectingEngine: ArchiveEngine {
+    let sourceURL: URL
+
+    init(sourceURL: URL) { self.sourceURL = sourceURL }
+
+    func extractAll(from archiveURL: URL, password: String?, to destinationURL: URL) async throws {
+        try FileManager.default.createDirectory(at: destinationURL, withIntermediateDirectories: true)
+        let destination = destinationURL.appendingPathComponent(sourceURL.lastPathComponent)
+        try FileManager.default.copyItem(at: sourceURL, to: destination)
+        _ = try runCommand("/bin/chmod", arguments: ["+a#", "0", "user:daemon deny read", destination.path])
+    }
+
+    func listArchive(at url: URL, password: String?) async throws -> [ArchiveEntry] { [] }
+    func extractEntry(_ entry: ArchiveEntry, from archiveURL: URL, password: String?, to destinationURL: URL, maximumSize: UInt64) async throws {}
+    func createArchive(format: ArchiveFormat, inputURLs: [URL], outputURL: URL, compressionLevel: Int, password: String?, encryptHeaders: Bool) async throws {}
+}
+
+private func runCommand(_ executable: String, arguments: [String]) throws -> String {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: executable)
+    process.arguments = arguments
+    let output = Pipe()
+    process.standardOutput = output
+    try process.run()
+    let data = output.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    guard process.terminationStatus == 0 else {
+        throw ArchiveError.processFailed(process.terminationStatus, String(decoding: data, as: UTF8.self))
+    }
+    return String(decoding: data, as: UTF8.self)
+}
+
+private func sevenZipExecutableURL() -> URL {
+    if let path = ProcessInfo.processInfo.environment["JUANSHU_7ZZ"] {
+        return URL(fileURLWithPath: path)
+    }
+    return URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appendingPathComponent("App/Resources/Tools/7zz")
+}

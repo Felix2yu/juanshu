@@ -1,0 +1,16 @@
+7-Zip 26.06
+============
+
+Bundled executable: 7zz
+SHA-256: b190ccc5220ac0f77fd739bde72639ef6dcd0a4644e56729d70b850a017aa74d
+Architectures: arm64, x86_64
+
+Official download page:
+https://7-zip.org/download.html
+
+Official source code page:
+https://7-zip.org/source.html
+
+The bundled executable is distributed under the terms reproduced in
+7-Zip.txt. The corresponding source code can be obtained from the official
+source code page above.

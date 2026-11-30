@@ -1,0 +1,122 @@
+name: Juanshu
+options:
+  bundleIdPrefix: com.juanshu
+  deploymentTarget:
+    macOS: "27.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: 6.0
+    SWIFT_STRICT_CONCURRENCY: complete
+    MACOSX_DEPLOYMENT_TARGET: 27.0
+    CODE_SIGN_STYLE: Automatic
+    GENERATE_INFOPLIST_FILE: NO
+packages:
+  ArchiveCore:
+    path: Packages/ArchiveCore
+  ArchiveEngine:
+    path: Packages/ArchiveEngine
+  PreviewKit:
+    path: Packages/PreviewKit
+targets:
+  Juanshu:
+    type: application
+    platform: macOS
+    sources:
+      - path: App/Juanshu
+        excludes:
+          - Info.plist
+          - CLI/CLIMain.swift
+      - path: App/Resources
+        buildPhase: resources
+    dependencies:
+      - package: ArchiveCore
+      - package: ArchiveEngine
+      - package: PreviewKit
+      - target: SpotlightImporter
+        embed: false
+      - target: QuickLookExtension
+        embed: true
+      - target: FinderExtension
+        embed: true
+    settings:
+      ENABLE_HARDENED_RUNTIME: YES
+      COMBINE_HIDPI_IMAGES: YES
+      INFOPLIST_FILE: App/Info.plist
+      LD_RUNPATH_SEARCH_PATHS:
+        - "@executable_path/../Frameworks"
+    postBuildScripts:
+      - name: Embed Spotlight Importer
+        basedOnDependencyAnalysis: false
+        script: |
+          set -e
+          destination="${TARGET_BUILD_DIR}/${WRAPPER_NAME}/Contents/Library/Spotlight/JuanshuSpotlightImporter.mdimporter"
+          rm -rf "${destination}"
+          mkdir -p "$(dirname "${destination}")"
+          ditto "${BUILT_PRODUCTS_DIR}/JuanshuSpotlightImporter.mdimporter" "${destination}"
+  JuanshuCLI:
+    type: tool
+    platform: macOS
+    sources:
+      - path: App/Juanshu/CLI
+      - path: App/Juanshu/Intents/JuanshuAutomationSupport.swift
+      - path: App/Resources/Tools/7zz
+        buildPhase: resources
+    dependencies:
+      - package: ArchiveCore
+      - package: ArchiveEngine
+    settings:
+      PRODUCT_NAME: juanshu
+      SKIP_INSTALL: YES
+      LD_RUNPATH_SEARCH_PATHS:
+        - "@executable_path/../Frameworks"
+  SpotlightImporter:
+    type: bundle
+    platform: macOS
+    sources:
+      - path: App/SpotlightImporter
+        excludes:
+          - Info.plist
+      - path: App/Resources/Tools/7zz
+        buildPhase: resources
+    settings:
+      INFOPLIST_FILE: App/SpotlightImporter/Info.plist
+      PRODUCT_BUNDLE_IDENTIFIER: com.juanshu.Juanshu.spotlightimporter
+      PRODUCT_NAME: JuanshuSpotlightImporter
+      WRAPPER_EXTENSION: mdimporter
+      INSTALL_PATH: "$(CONTENTS_FOLDER_PATH)/Library/Spotlight"
+      MACH_O_TYPE: mh_dylib
+      SKIP_INSTALL: YES
+      CODE_SIGN_ENTITLEMENTS: App/SpotlightImporter/SpotlightImporter.entitlements
+      LD_RUNPATH_SEARCH_PATHS:
+        - "@executable_path/../Frameworks"
+  QuickLookExtension:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: App/QuickLookExtension
+        excludes:
+          - Info.plist
+      - path: App/Resources/Tools/7zz
+        buildPhase: resources
+    settings:
+      INFOPLIST_FILE: App/QuickLookExtension/Info.plist
+      PRODUCT_BUNDLE_IDENTIFIER: com.juanshu.Juanshu.quicklook
+      PRODUCT_NAME: JuanshuQuickLook
+      CODE_SIGN_ENTITLEMENTS: App/QuickLookExtension/QuickLookExtension.entitlements
+      LD_RUNPATH_SEARCH_PATHS:
+        - "@executable_path/../../Frameworks"
+  FinderExtension:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: App/FinderExtension
+        excludes:
+          - Info.plist
+    settings:
+      INFOPLIST_FILE: App/FinderExtension/Info.plist
+      PRODUCT_BUNDLE_IDENTIFIER: com.juanshu.Juanshu.finder
+      PRODUCT_NAME: JuanshuFinder
+      CODE_SIGN_ENTITLEMENTS: App/FinderExtension/FinderExtension.entitlements
+      LD_RUNPATH_SEARCH_PATHS:
+        - "@executable_path/../../Frameworks"
