@@ -32,7 +32,19 @@ public actor SevenZipEngine: ArchiveEngine {
         )
         try Task.checkCancellation()
         guard result.exitCode == 0 else { throw Self.mapFailure(result) }
-        let entries = try ArchiveListParser.parse(result.standardOutputText)
+        var entries: [ArchiveEntry]
+        do {
+            entries = try ArchiveListParser.parse(result.standardOutputText)
+        } catch ArchiveError.emptyArchive {
+            // bzip2/xz 单流格式没有条目头，7zz 的 -slt 列表为空；
+            // 解压产物名与归档名一致，据此合成唯一条目，保持浏览/解压视图一致。
+            guard let format = ArchiveFormat.detect(from: url), format.isSingleStream else {
+                throw ArchiveError.emptyArchive
+            }
+            let name = url.deletingPathExtension().lastPathComponent
+            guard !name.isEmpty else { throw ArchiveError.emptyArchive }
+            entries = [ArchiveEntry(path: name, isDirectory: false, size: 0)]
+        }
         try ArchivePathValidator.validate(entries)
         return entries
     }
@@ -40,7 +52,10 @@ public actor SevenZipEngine: ArchiveEngine {
     public func extractEntry(_ entry: ArchiveEntry, from archiveURL: URL, password: String?, to destinationURL: URL, maximumSize: UInt64) async throws {
         try FileManager.default.createDirectory(at: destinationURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let writer = try PreviewFileWriter(destinationURL: destinationURL, maximumSize: maximumSize)
-        let arguments = ["x", "-so", "-spd", "--", archiveURL.path, entry.path]
+        // 单流格式只有一个流，传条目名会让 gzip 的 -so 输出为空。
+        let isSingleStream = ArchiveFormat.detect(from: archiveURL)?.isSingleStream == true
+        var arguments = ["x", "-so", "-spd", "--", archiveURL.path]
+        if !isSingleStream { arguments.append(entry.path) }
         let result = try await processRunner.run(
             executableURL: executableURL,
             arguments: arguments,

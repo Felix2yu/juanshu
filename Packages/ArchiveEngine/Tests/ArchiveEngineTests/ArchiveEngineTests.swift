@@ -232,10 +232,13 @@ struct SevenZipEngineTests {
                 encryptHeaders: false
             )
             let entries = try await engine.listArchive(at: archive, password: nil)
-            #expect(entries.first?.name == "payload.txt")
+            #expect(entries.count == 1)
+            // gzip 头保留原文件名；bzip2/xz 是裸流，7zz 以归档名作条目名。
+            let expectedName = ext == "gz" ? "payload.txt" : "out"
+            #expect(entries.first?.name == expectedName)
             let output = directory.appendingPathComponent("out-\(ext)", isDirectory: true)
             try await engine.extractAll(from: archive, password: nil, to: output)
-            #expect(try String(contentsOf: output.appendingPathComponent("payload.txt"), encoding: .utf8) == "stream payload")
+            #expect(try String(contentsOf: output.appendingPathComponent(expectedName), encoding: .utf8) == "stream payload")
         }
     }
 
