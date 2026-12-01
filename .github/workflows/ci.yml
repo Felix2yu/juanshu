@@ -68,7 +68,7 @@ jobs:
         run: |
           command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
           xcodegen generate
-          test -d Juanshu.xcodeproj/xcshareddata/xcschemes/Juanshu.xcscheme
+          test -f Juanshu.xcodeproj/xcshareddata/xcschemes/Juanshu.xcscheme
 
       - name: 校验 plist / schema / 工程文件
         run: |
