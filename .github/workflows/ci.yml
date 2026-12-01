@@ -67,7 +67,7 @@ jobs:
       - name: 从 project.yml 生成工程（含 scheme）
         run: |
           command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
-          xcodegen generate --project Juanshu.xcodeproj
+          xcodegen generate
           test -d Juanshu.xcodeproj/xcshareddata/xcschemes/Juanshu.xcscheme
 
       - name: 校验 plist / schema / 工程文件
@@ -120,7 +120,7 @@ jobs:
 
       - name: 生成工程并检查一致性
         run: |
-          xcodegen generate --project Juanshu.xcodeproj
+          xcodegen generate
           if ! git diff --quiet -- Juanshu.xcodeproj; then
             echo "::error::Juanshu.xcodeproj 与 project.yml 不一致，请触发「重新生成 Xcode 工程」工作流。"
             git diff -- Juanshu.xcodeproj | head -200

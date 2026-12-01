@@ -29,7 +29,7 @@ jobs:
           xcodegen --version
 
       - name: 生成工程
-        run: xcodegen generate --project Juanshu.xcodeproj
+        run: xcodegen generate
 
       - name: 校验生成结果
         run: plutil -lint Juanshu.xcodeproj/project.pbxproj

@@ -18,7 +18,7 @@ if ! xcodebuild -version >/dev/null 2>&1; then
 fi
 
 echo "==> 从 project.yml 生成工程"
-(cd "$ROOT" && xcodegen generate --project Juanshu.xcodeproj)
+(cd "$ROOT" && xcodegen generate)
 
 echo "==> 构建 卷舒 ($CONFIGURATION, ad-hoc 签名)"
 # 清理可能过期的 SwiftPM 中间产物；用 scheme 让 Xcode 正确解析本地包依赖。
