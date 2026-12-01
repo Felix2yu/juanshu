@@ -58,6 +58,36 @@ struct ArchiveCreationEnumeratorTests {
     }
 }
 
+@Suite("ArchiveFormat 识别")
+struct ArchiveFormatDetectionTests {
+    @Test func detectsEveryDeclaredExtension() {
+        for format in ArchiveFormat.allCases {
+            for ext in format.pathExtensions {
+                let url = URL(fileURLWithPath: "/tmp/sample.\(ext)")
+                #expect(ArchiveFormat.detect(from: url) == format, ".\(ext) 应识别为 \(format.rawValue)")
+            }
+        }
+    }
+
+    @Test func compoundTarExtensionsMapToTar() {
+        for ext in ["tar.gz", "tgz", "tar.bz2", "tbz2", "tar.xz", "txz", "tar.zst", "tzst"] {
+            let url = URL(fileURLWithPath: "/tmp/sample.\(ext)")
+            #expect(ArchiveFormat.detect(from: url) == .tar, ".\(ext) 应识别为 tar")
+        }
+    }
+
+    @Test func onlyThreeFormatsAreCreatable() {
+        #expect(ArchiveFormat.allCases.filter(\.isCreatable) == [.zip, .tar, .sevenZip])
+        for format in ArchiveFormat.allCases where !format.isCreatable {
+            #expect(CompressionPreset.presets(for: format).isEmpty)
+        }
+    }
+
+    @Test func unknownExtensionReturnsNil() {
+        #expect(ArchiveFormat.detect(from: URL(fileURLWithPath: "/tmp/sample.txt")) == nil)
+    }
+}
+
 @Suite("CompressionPreset")
 struct CompressionPresetTests {
     @Test func formatSpecificPresets() {

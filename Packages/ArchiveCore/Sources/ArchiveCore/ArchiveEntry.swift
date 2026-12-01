@@ -1,12 +1,40 @@
 import Foundation
 
 public enum ArchiveFormat: String, Codable, Sendable, CaseIterable, Identifiable {
+    // 可创建格式（界面 Picker 仅暴露前三项）
     case zip
     case tar
     case sevenZip
     case rar
+    // 只读格式：7zz 可列出并解压，但本应用不提供创建界面
+    case gzip
+    case bzip2
+    case xz
+    case zstd
+    case lzma
+    case cab
+    case ar
+    case rpm
+    case lzh
+    case iso
+    case dmg
+    case xar
+    case wim
+    case chm
+    case cpio
+    case arj
+    case z
+    case msi
 
     public var id: String { rawValue }
+
+    /// 本应用界面是否提供创建该格式。只读格式即使 7zz 能写也不暴露。
+    public var isCreatable: Bool {
+        switch self {
+        case .zip, .tar, .sevenZip: true
+        default: false
+        }
+    }
 
     public var displayName: String {
         switch self {
@@ -14,6 +42,24 @@ public enum ArchiveFormat: String, Codable, Sendable, CaseIterable, Identifiable
         case .tar: "TAR"
         case .sevenZip: "7z"
         case .rar: "RAR"
+        case .gzip: "Gzip"
+        case .bzip2: "Bzip2"
+        case .xz: "XZ"
+        case .zstd: "Zstandard"
+        case .lzma: "LZMA"
+        case .cab: "CAB"
+        case .ar: "AR / DEB"
+        case .rpm: "RPM"
+        case .lzh: "LZH"
+        case .iso: "ISO"
+        case .dmg: "DMG"
+        case .xar: "XAR / PKG"
+        case .wim: "WIM"
+        case .chm: "CHM"
+        case .cpio: "CPIO"
+        case .arj: "ARJ"
+        case .z: "Z"
+        case .msi: "MSI"
         }
     }
 
@@ -23,15 +69,68 @@ public enum ArchiveFormat: String, Codable, Sendable, CaseIterable, Identifiable
         case .tar: "tar"
         case .sevenZip: "7z"
         case .rar: "rar"
+        case .gzip: "gz"
+        case .bzip2: "bz2"
+        case .xz: "xz"
+        case .zstd: "zst"
+        case .lzma: "lzma"
+        case .cab: "cab"
+        case .ar: "a"
+        case .rpm: "rpm"
+        case .lzh: "lzh"
+        case .iso: "iso"
+        case .dmg: "dmg"
+        case .xar: "xar"
+        case .wim: "wim"
+        case .chm: "chm"
+        case .cpio: "cpio"
+        case .arj: "arj"
+        case .z: "Z"
+        case .msi: "msi"
+        }
+    }
+
+    /// 该格式可被识别的全部文件扩展名（小写比较）。
+    public var pathExtensions: [String] {
+        switch self {
+        case .zip: ["zip", "zipx"]
+        // 复合 tar 后缀统一归在 tar 名下，与 detect 的优先判定保持一致。
+        case .tar: ["tar", "ova", "tar.gz", "tgz", "tar.bz2", "tbz2", "tar.xz", "txz", "tar.zst", "tzst"]
+        case .sevenZip: ["7z"]
+        case .rar: ["rar", "r00"]
+        case .gzip: ["gz", "gzip"]
+        case .bzip2: ["bz2", "bzip2"]
+        case .xz: ["xz"]
+        case .zstd: ["zst", "zstd"]
+        case .lzma: ["lzma", "lzma86"]
+        case .cab: ["cab"]
+        case .ar: ["a", "deb", "udeb", "lib"]
+        case .rpm: ["rpm"]
+        case .lzh: ["lzh", "lha"]
+        case .iso: ["iso"]
+        case .dmg: ["dmg"]
+        case .xar: ["xar", "pkg", "xip"]
+        case .wim: ["wim", "swm", "esd"]
+        case .chm: ["chm", "chi", "chq", "chw"]
+        case .cpio: ["cpio"]
+        case .arj: ["arj"]
+        case .z: ["z"]
+        case .msi: ["msi", "msp", "msm"]
         }
     }
 
     public static func detect(from url: URL) -> ArchiveFormat? {
         let path = url.path.lowercased()
-        if path.hasSuffix(".tar.gz") || path.hasSuffix(".tgz") || path.hasSuffix(".tar.bz2") || path.hasSuffix(".tbz2") || path.hasSuffix(".tar.xz") || path.hasSuffix(".txz") {
+        // 复合 tar 优先：本质是 tar 归档，按 tar 展示，解压链路相同。
+        if [".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz", ".tar.zst", ".tzst"].contains(where: path.hasSuffix) {
             return .tar
         }
-        return allCases.first { path.hasSuffix(".\($0.fileExtension)") }
+        for format in allCases {
+            if format.pathExtensions.contains(where: { path.hasSuffix(".\($0.lowercased())") }) {
+                return format
+            }
+        }
+        return nil
     }
 }
 

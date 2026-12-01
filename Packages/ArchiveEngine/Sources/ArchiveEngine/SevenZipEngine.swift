@@ -114,7 +114,7 @@ public actor SevenZipEngine: ArchiveEngine {
         options: ArchiveCreationOptions,
         onProgress: ArchiveProgressHandler?
     ) async throws -> ArchiveCreationResult {
-        guard format != .rar else { throw ArchiveError.unsupportedFormat }
+        guard format.isCreatable else { throw ArchiveError.unsupportedFormat }
         guard !inputURLs.isEmpty else { throw ArchiveError.fileNotFound }
         let fileManager = FileManager.default
         let outputDirectory = outputURL.standardizedFileURL.deletingLastPathComponent()
@@ -290,7 +290,8 @@ public actor SevenZipEngine: ArchiveEngine {
         case .zip: "zip"
         case .tar: "tar"
         case .sevenZip: "7z"
-        case .rar: "rar"
+        // 只读格式不会走到创建路径；isCreatable 守卫已在入口拦截。
+        default: format.rawValue
         }
     }
 

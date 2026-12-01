@@ -524,7 +524,9 @@ public enum FileDialogs {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = ["zip", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "7z", "rar"].compactMap { UTType(filenameExtension: $0) }
+        panel.allowedContentTypes = ArchiveFormat.allCases
+            .flatMap(\.pathExtensions)
+            .compactMap { UTType(filenameExtension: $0) }
         return panel.runModal() == .OK ? panel.url : nil
     }
 

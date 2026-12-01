@@ -24,7 +24,19 @@ final class ArchiveDefaultHandlerService: ObservableObject {
         ContentType(identifier: "org.tukaani.xz-archive", displayName: "XZ", fileExtensions: "xz"),
         ContentType(identifier: "org.tukaani.tar-xz-archive", displayName: "XZ TAR", fileExtensions: "txz"),
         ContentType(identifier: "org.7-zip.7-zip-archive", displayName: "7z", fileExtensions: "7z"),
-        ContentType(identifier: "com.rarlab.rar-archive", displayName: "RAR", fileExtensions: "rar")
+        ContentType(identifier: "com.rarlab.rar-archive", displayName: "RAR", fileExtensions: "rar"),
+        ContentType(identifier: "com.facebook.zstandard-archive", displayName: "Zstandard", fileExtensions: "zst"),
+        ContentType(identifier: "com.facebook.zstandard-tar-archive", displayName: "Zstandard TAR", fileExtensions: "tzst"),
+        ContentType(identifier: "org.tukaani.lzma-archive", displayName: "LZMA", fileExtensions: "lzma"),
+        ContentType(identifier: "com.microsoft.cab", displayName: "CAB", fileExtensions: "cab"),
+        ContentType(identifier: "public.archive.lha", displayName: "LZH", fileExtensions: "lzh"),
+        ContentType(identifier: "public.iso-image", displayName: "ISO", fileExtensions: "iso"),
+        ContentType(identifier: "com.apple.disk-image-udif", displayName: "DMG", fileExtensions: "dmg"),
+        ContentType(identifier: "com.apple.xar-archive", displayName: "XAR", fileExtensions: "xar"),
+        ContentType(identifier: "com.apple.installer-package-archive", displayName: "PKG", fileExtensions: "pkg"),
+        ContentType(identifier: "com.microsoft.wim-archive", displayName: "WIM", fileExtensions: "wim"),
+        ContentType(identifier: "public.cpio-archive", displayName: "CPIO", fileExtensions: "cpio"),
+        ContentType(identifier: "public.z-archive", displayName: "Z", fileExtensions: "Z")
     ]
 
     @Published private(set) var associatedCount = 0
