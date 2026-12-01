@@ -26,6 +26,7 @@ struct NewArchiveSheet: View {
     @State private var isCreating = false
     @State private var errorMessage: String?
     @State private var inspectionGeneration = UUID()
+    @State private var inspectionTask: Task<Void, Never>?
 
     init(model: AppModel, inputURLs: [URL] = []) {
         _inputURLs = State(initialValue: inputURLs)
@@ -131,7 +132,6 @@ struct NewArchiveSheet: View {
                     else { Text("选择位置并创建") }
                 }
                 .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
                 .disabled(!canCreate)
             }
             .padding(.horizontal, 24)
@@ -316,6 +316,7 @@ struct NewArchiveSheet: View {
     }
 
     private func inspectInputs() {
+        inspectionTask?.cancel()
         inspectionGeneration = UUID()
         let generation = inspectionGeneration
         guard !inputURLs.isEmpty else {
@@ -324,9 +325,14 @@ struct NewArchiveSheet: View {
             return
         }
         isInspecting = true
+        let urls = inputURLs
         let rules = filterRuleSet
-        Task {
-            let result = try? ArchiveCreationEnumerator.enumerate(inputURLs: inputURLs, rules: rules)
+        // 目录枚举包含大量 stat/opendir，Task {} 会继承 @MainActor 导致输入卡顿；
+        // 用 detached 真正放到后台，并加防抖避免逐字输入时反复全量枚举。
+        inspectionTask = Task.detached {
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            let result = try? ArchiveCreationEnumerator.enumerate(inputURLs: urls, rules: rules)
             await MainActor.run {
                 guard generation == inspectionGeneration else { return }
                 manifest = result

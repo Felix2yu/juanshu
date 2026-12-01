@@ -137,7 +137,7 @@ public enum JuanshuCLI {
           juanshu hash backup.zip --sha256 --crc32
           juanshu open backup.zip
 
-        7zz 查找顺序：应用 Bundle → JUANSHU_7ZZ 环境变量 → /usr/local/bin/7zz。
+        7zz 查找顺序：应用 Bundle → JUANSHU_7ZZ 环境变量 → /usr/local/lib/juanshu/7zz → /usr/local/bin/7zz。
         """
     }
 

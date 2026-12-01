@@ -73,6 +73,7 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var snapshot: ArchiveSnapshot?
     @Published public private(set) var isLoading = false
     @Published public var errorMessage: String?
+    @Published public var lastSuccessMessage: String?
     @Published public private(set) var needsPassword = false
     @Published public private(set) var passwordError: String?
     @Published public private(set) var operations: [ArchiveOperationDescriptor] = []
@@ -148,6 +149,36 @@ public final class AppModel: ObservableObject {
         sessionPassword = nil
         previewRequest = nil
         previewStore.cleanup()
+    }
+
+    /// 退出前调用：先取消所有操作，再真正等待每个子进程的 Task 收尾，
+    /// 避免 App 已退出而 7zz 仍在写文件、staging 目录残留。
+    public func shutdown() async {
+        let currentOpenTask = openTask
+        currentOpenTask?.cancel()
+        let tasks = cancelAllOperations()
+        for task in tasks { await task.value }
+        if let currentOpenTask { await currentOpenTask.value }
+        cleanupAllKnownStagingDirectories()
+        close()
+    }
+
+    public var hasActiveOperations: Bool {
+        if !operationTasks.isEmpty || !queuedOperations.isEmpty { return true }
+        if let openTask, !openTask.isCancelled { return true }
+        return false
+    }
+
+    private func cleanupAllKnownStagingDirectories() {
+        var directories: [URL] = []
+        if let pendingArchiveURL { directories.append(pendingArchiveURL.deletingLastPathComponent()) }
+        if let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first {
+            directories.append(downloads)
+        }
+        if let custom = settings.customDestination { directories.append(custom) }
+        for directory in Set(directories) {
+            ArchiveExtractor.cleanupStaging(in: directory)
+        }
     }
 
     public func retryWithPassword(_ password: String) {
@@ -235,6 +266,7 @@ public final class AppModel: ObservableObject {
                 onProgress: progress
             )
             self.creationResult = result
+            self.lastSuccessMessage = "已创建 \(result.outputURLs.count) 个归档文件"
             if openAfterCreation, let first = result.outputURLs.first {
                 self.open(first)
             }
@@ -244,7 +276,9 @@ public final class AppModel: ObservableObject {
     @discardableResult
     public func enqueueTest(at url: URL, password: String? = nil) -> UUID {
         enqueueOperation(kind: .test, title: url.lastPathComponent) { [weak self] progress in
-            try await self?.engine.testArchive(at: url, password: password, onProgress: progress)
+            guard let self else { throw CancellationError() }
+            try await self.engine.testArchive(at: url, password: password, onProgress: progress)
+            self.lastSuccessMessage = "完整性测试通过：\(url.lastPathComponent)"
         }
     }
 
@@ -295,8 +329,10 @@ public final class AppModel: ObservableObject {
         operationTasks[id]?.cancel()
     }
 
-    public func cancelAllOperations() {
-        for task in operationTasks.values { task.cancel() }
+    @discardableResult
+    public func cancelAllOperations() -> [Task<Void, Never>] {
+        let tasks = Array(operationTasks.values)
+        for task in tasks { task.cancel() }
         operationTasks.removeAll()
         queuedOperations.removeAll()
         activeOperationID = nil
@@ -304,12 +340,23 @@ public final class AppModel: ObservableObject {
             operations[index].status = .cancelled
             operations[index].detail = "已取消"
         }
+        return tasks
     }
 
     public func clearFinishedOperations() {
         let activeIDs = Set(operationTasks.keys)
         let queuedIDs = Set(queuedOperations.map(\.id))
         operations.removeAll { !activeIDs.contains($0.id) && !queuedIDs.contains($0.id) }
+    }
+
+    /// 保留最近若干条历史，避免长时间使用后操作列表单调增长。
+    private func trimFinishedOperations() {
+        let finished = operations.filter {
+            $0.status == .completed || $0.status == .failed || $0.status == .cancelled
+        }
+        guard finished.count > 8 else { return }
+        let idsToDrop = Set(finished.dropLast(8).map(\.id))
+        operations.removeAll { idsToDrop.contains($0.id) }
     }
 
     private func startNextOperationIfNeeded() {
@@ -351,6 +398,7 @@ public final class AppModel: ObservableObject {
         }
         operationTasks[operation.id] = nil
         activeOperationID = nil
+        trimFinishedOperations()
         startNextOperationIfNeeded()
     }
 

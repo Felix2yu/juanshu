@@ -24,10 +24,12 @@ public actor SevenZipEngine: ArchiveEngine {
     }
 
     public func listArchive(at url: URL, password: String?) async throws -> [ArchiveEntry] {
-        var arguments = ["l", "-slt", "-ba", "-sccUTF-8"]
-        arguments.append(contentsOf: Self.passwordArguments(password))
-        arguments.append(contentsOf: ["--", url.path])
-        let result = try await processRunner.run(executableURL: executableURL, arguments: arguments)
+        let arguments = ["l", "-slt", "-ba", "-sccUTF-8", "--", url.path]
+        let result = try await processRunner.run(
+            executableURL: executableURL,
+            arguments: arguments,
+            standardInput: Self.passwordInput(password)
+        )
         try Task.checkCancellation()
         guard result.exitCode == 0 else { throw Self.mapFailure(result) }
         let entries = try ArchiveListParser.parse(result.standardOutputText)
@@ -38,12 +40,11 @@ public actor SevenZipEngine: ArchiveEngine {
     public func extractEntry(_ entry: ArchiveEntry, from archiveURL: URL, password: String?, to destinationURL: URL, maximumSize: UInt64) async throws {
         try FileManager.default.createDirectory(at: destinationURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let writer = try PreviewFileWriter(destinationURL: destinationURL, maximumSize: maximumSize)
-        var arguments = ["x", "-so", "-spd"]
-        arguments.append(contentsOf: Self.passwordArguments(password))
-        arguments.append(contentsOf: ["--", archiveURL.path, entry.path])
+        let arguments = ["x", "-so", "-spd", "--", archiveURL.path, entry.path]
         let result = try await processRunner.run(
             executableURL: executableURL,
             arguments: arguments,
+            standardInput: Self.passwordInput(password),
             captureStandardOutput: false,
             onStandardOutput: { writer.append($0) }
         )
@@ -66,12 +67,11 @@ public actor SevenZipEngine: ArchiveEngine {
         try FileManager.default.createDirectory(at: destinationURL, withIntermediateDirectories: true)
         let estimator = ArchiveProgressEstimator()
         let parser = SevenZipProgressParser()
-        var arguments = ["x", "-y", "-bsp1", "-bso1"]
-        arguments.append(contentsOf: Self.passwordArguments(password))
-        arguments.append(contentsOf: ["-o\(destinationURL.path)", "--", archiveURL.path])
+        let arguments = ["x", "-y", "-bsp1", "-bso1", "-o\(destinationURL.path)", "--", archiveURL.path]
         let result = try await processRunner.run(
             executableURL: executableURL,
             arguments: arguments,
+            standardInput: Self.passwordInput(password),
             captureStandardOutput: false,
             onStandardOutput: { data in
                 let fraction = parser.consume(data)
@@ -133,6 +133,7 @@ public actor SevenZipEngine: ArchiveEngine {
         let stagingURL = stagingRoot.appendingPathComponent("\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)", isDirectory: true)
         let payloadURL = stagingURL.appendingPathComponent("payload", isDirectory: true)
         try fileManager.createDirectory(at: payloadURL, withIntermediateDirectories: true)
+        ArchiveExtractor.writeOwnerFile(in: stagingURL)
         defer {
             try? fileManager.removeItem(at: stagingURL)
             ArchiveExtractor.cleanupStaging(in: outputDirectory)
@@ -160,7 +161,8 @@ public actor SevenZipEngine: ArchiveEngine {
             arguments.append("-mx=\(options.compressionLevel)")
         }
         if let password = options.password, !password.isEmpty {
-            arguments.append("-p\(password)")
+            // 7zz 只有在看到 -p 时才加密；密码本身经 stdin 传入，不进 argv。
+            arguments.append("-p")
             if format == .zip {
                 arguments.append("-mem=AES256")
             } else if format == .sevenZip, options.encryptHeaders {
@@ -189,6 +191,7 @@ public actor SevenZipEngine: ArchiveEngine {
         let result = try await processRunner.run(
             executableURL: executableURL,
             arguments: arguments,
+            standardInput: Self.passwordInput(options.password),
             captureStandardOutput: false,
             currentDirectoryURL: payloadURL,
             onStandardOutput: { data in
@@ -230,12 +233,11 @@ public actor SevenZipEngine: ArchiveEngine {
     public func testArchive(at url: URL, password: String?, onProgress: ArchiveProgressHandler?) async throws {
         let estimator = ArchiveProgressEstimator()
         let parser = SevenZipProgressParser()
-        var arguments = ["t", "-y", "-bsp1", "-bso1"]
-        arguments.append(contentsOf: Self.passwordArguments(password))
-        arguments.append(contentsOf: ["--", url.path])
+        let arguments = ["t", "-y", "-bsp1", "-bso1", "--", url.path]
         let result = try await processRunner.run(
             executableURL: executableURL,
             arguments: arguments,
+            standardInput: Self.passwordInput(password),
             captureStandardOutput: false,
             onStandardOutput: { data in
                 let fraction = parser.consume(data)
@@ -292,9 +294,12 @@ public actor SevenZipEngine: ArchiveEngine {
         }
     }
 
-    private static func passwordArguments(_ password: String?) -> [String] {
-        guard let password, !password.isEmpty else { return [] }
-        return ["-p\(password)"]
+    /// 密码只经 stdin 送入 7zz 的交互提示，绝不拼进 argv（argv 对同机所有进程可见）。
+    /// 读取类命令（l/x/t）不传 `-p`，7zz 遇到加密归档自行提示并从 stdin 读取；
+    /// 创建命令传裸 `-p` 触发加密，密码同样从 stdin 读取。
+    private static func passwordInput(_ password: String?) -> Data? {
+        guard let password, !password.isEmpty else { return nil }
+        return Data((password + "\n").utf8)
     }
 
     private static func mapFailure(_ result: ProcessResult) -> ArchiveError {

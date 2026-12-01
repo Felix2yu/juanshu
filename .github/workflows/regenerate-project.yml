@@ -1,0 +1,37 @@
+name: 重新生成 Xcode 工程
+
+# project.yml 是工程的事实来源。本地缺少 xcodegen 时，
+# 手动触发此工作流即可重新生成并提交 Juanshu.xcodeproj。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  regenerate:
+    name: xcodegen generate
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 XcodeGen
+        run: brew install xcodegen
+
+      - name: 生成工程
+        run: xcodegen generate --project Juanshu.xcodeproj
+
+      - name: 校验生成结果
+        run: plutil -lint Juanshu.xcodeproj/project.pbxproj
+
+      - name: 提交变更
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet -- Juanshu.xcodeproj; then
+            echo "工程文件已是最新，无需提交。"
+            exit 0
+          fi
+          git add Juanshu.xcodeproj
+          git commit -m "chore: 由 project.yml 重新生成 Xcode 工程"
+          git push

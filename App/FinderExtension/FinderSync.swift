@@ -31,8 +31,11 @@ final class FinderSync: FIFinderSync {
     override var toolbarItemName: String { "卷舒" }
     override var toolbarItemToolTip: String { "用卷舒打开归档或创建归档" }
     override var toolbarItemImage: NSImage {
-        NSImage(systemSymbolName: "archivebox", accessibilityDescription: "卷舒")
+        let image = NSImage(systemSymbolName: "archivebox", accessibilityDescription: "卷舒")
             ?? NSImage(named: NSImage.folderName) ?? NSImage()
+        // Finder 工具栏项需要模板图，否则深色模式下渲染异常。
+        image.isTemplate = true
+        return image
     }
 
     override func menu(for menuKind: FIMenuKind) -> NSMenu? {

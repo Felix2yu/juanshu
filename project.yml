@@ -9,6 +9,8 @@ settings:
     SWIFT_VERSION: 6.0
     SWIFT_STRICT_CONCURRENCY: complete
     MACOSX_DEPLOYMENT_TARGET: 27.0
+    MARKETING_VERSION: 0.1.5
+    CURRENT_PROJECT_VERSION: 1
     CODE_SIGN_STYLE: Automatic
     GENERATE_INFOPLIST_FILE: NO
 packages:
@@ -51,11 +53,16 @@ targets:
       - name: Embed Spotlight Importer
         basedOnDependencyAnalysis: false
         script: |
-          set -e
+          set -euo pipefail
+          : "${TARGET_BUILD_DIR:?TARGET_BUILD_DIR 未设置}"
+          : "${WRAPPER_NAME:?WRAPPER_NAME 未设置}"
+          : "${BUILT_PRODUCTS_DIR:?BUILT_PRODUCTS_DIR 未设置}"
+          source="${BUILT_PRODUCTS_DIR}/JuanshuSpotlightImporter.mdimporter"
+          test -d "${source}" || { echo "找不到 Spotlight 导入器产物：${source}" >&2; exit 1; }
           destination="${TARGET_BUILD_DIR}/${WRAPPER_NAME}/Contents/Library/Spotlight/JuanshuSpotlightImporter.mdimporter"
           rm -rf "${destination}"
           mkdir -p "$(dirname "${destination}")"
-          ditto "${BUILT_PRODUCTS_DIR}/JuanshuSpotlightImporter.mdimporter" "${destination}"
+          ditto "${source}" "${destination}"
   JuanshuCLI:
     type: tool
     platform: macOS
@@ -75,11 +82,15 @@ targets:
   SpotlightImporter:
     type: bundle
     platform: macOS
+    dependencies:
+      - package: PreviewKit
     sources:
       - path: App/SpotlightImporter
         excludes:
           - Info.plist
       - path: App/Resources/Tools/7zz
+        buildPhase: resources
+      - path: App/SpotlightImporter/schema.xml
         buildPhase: resources
     settings:
       INFOPLIST_FILE: App/SpotlightImporter/Info.plist
@@ -95,6 +106,8 @@ targets:
   QuickLookExtension:
     type: app-extension
     platform: macOS
+    dependencies:
+      - package: PreviewKit
     sources:
       - path: App/QuickLookExtension
         excludes:

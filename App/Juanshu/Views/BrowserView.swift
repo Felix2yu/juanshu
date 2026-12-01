@@ -16,6 +16,9 @@ struct BrowserView: View {
     @State private var showSlideshow = false
     @State private var extractionPlan: ExtractionPlan?
     @State private var showChecksum = false
+    @State private var cachedNodes: [ArchiveNode] = []
+    @State private var cachedCollectEntries: [ArchiveEntry] = []
+    @State private var cachedImageEntries: [ArchiveEntry] = []
     @StateObject private var thumbnails = ArchiveThumbnailStore()
 
     init(snapshot: ArchiveSnapshot, previewStore: ArchivePreviewStore) {
@@ -23,20 +26,29 @@ struct BrowserView: View {
         self._previewStore = ObservedObject(wrappedValue: previewStore)
         let initialEntry = snapshot.visibleEntries.first(where: { !$0.isDirectory }) ?? snapshot.visibleEntries.first
         _selectedID = State(initialValue: initialEntry?.id)
+        let initialNodes = Self.buildNodes(from: snapshot.visibleEntries, query: "", sortOrder: .name)
+        _cachedNodes = State(initialValue: initialNodes)
+        _cachedCollectEntries = State(initialValue: Self.buildCollectEntries(from: snapshot.visibleEntries, query: "", sortOrder: .name))
+        _cachedImageEntries = State(initialValue: Self.buildImageEntries(from: snapshot.visibleEntries))
     }
 
     private var visibleEntries: [ArchiveEntry] { snapshot.visibleEntries }
     private var query: String { searchText.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var nodes: [ArchiveNode] {
-        let built = ArchiveNodeBuilder.build(from: visibleEntries)
-        let sorted = sortOrder == .name ? built : built.map { $0.sorted(by: sortOrder) }
-        return query.isEmpty ? sorted : sorted.compactMap { $0.filtered(by: query) }
-    }
+    private var nodes: [ArchiveNode] { cachedNodes }
     private var selectedEntry: ArchiveEntry? {
         visibleEntries.first { $0.id == selectedID }
     }
-    private var collectEntries: [ArchiveEntry] {
-        visibleEntries.filter { !$0.isDirectory }.filter {
+    private var collectEntries: [ArchiveEntry] { cachedCollectEntries }
+    private var imageEntries: [ArchiveEntry] { cachedImageEntries }
+
+    private static func buildNodes(from entries: [ArchiveEntry], query: String, sortOrder: ArchiveSortOrder) -> [ArchiveNode] {
+        let built = ArchiveNodeBuilder.build(from: entries)
+        let sorted = sortOrder == .name ? built : built.map { $0.sorted(by: sortOrder) }
+        return query.isEmpty ? sorted : sorted.compactMap { $0.filtered(by: query) }
+    }
+
+    private static func buildCollectEntries(from entries: [ArchiveEntry], query: String, sortOrder: ArchiveSortOrder) -> [ArchiveEntry] {
+        entries.filter { !$0.isDirectory }.filter {
             query.isEmpty || $0.path.localizedCaseInsensitiveContains(query)
         }.sorted {
             switch sortOrder {
@@ -46,8 +58,18 @@ struct BrowserView: View {
             }
         }
     }
-    private var imageEntries: [ArchiveEntry] {
-        visibleEntries.filter { !$0.isDirectory && Self.imageExtensions.contains($0.pathExtension) }
+
+    private static func buildImageEntries(from entries: [ArchiveEntry]) -> [ArchiveEntry] {
+        entries.filter { !$0.isDirectory && Self.imageExtensions.contains($0.pathExtension) }
+    }
+
+    /// 只在归档内容、搜索词或排序变化时重建派生数据，进度回调不再触发 O(n) 重算。
+    private func refreshDerivedData() {
+        let entries = snapshot.visibleEntries
+        let currentQuery = query
+        cachedNodes = Self.buildNodes(from: entries, query: currentQuery, sortOrder: sortOrder)
+        cachedCollectEntries = Self.buildCollectEntries(from: entries, query: currentQuery, sortOrder: sortOrder)
+        cachedImageEntries = Self.buildImageEntries(from: entries)
     }
 
     var body: some View {
@@ -64,12 +86,19 @@ struct BrowserView: View {
             statusBar
         }
         .navigationTitle(snapshot.url.lastPathComponent)
+        .onAppear { refreshExtractionPlan() }
         .onChange(of: snapshot.url) { _, _ in
             selectedID = nil
             searchText = ""
             thumbnails.clear()
             selectInitialEntry()
+            refreshExtractionPlan()
+            refreshDerivedData()
         }
+        .onChange(of: model.settings.defaultDestination) { _, _ in refreshExtractionPlan() }
+        .onChange(of: model.settings.customDestination) { _, _ in refreshExtractionPlan() }
+        .onChange(of: searchText) { _, _ in refreshDerivedData() }
+        .onChange(of: sortOrder) { _, _ in refreshDerivedData() }
         .onChange(of: previewStore.previewURL) { _, url in
             thumbnails.load(url: url)
         }
@@ -106,7 +135,7 @@ struct BrowserView: View {
                 Label("新建", systemImage: "plus")
             }
             Spacer()
-            Toggle("Collect Mode", systemImage: "square.stack.3d.up", isOn: $isCollectMode)
+            Toggle("平铺文件", systemImage: "square.stack.3d.up", isOn: $isCollectMode)
                 .toggleStyle(.button)
                 .help("平铺显示全部文件")
             Picker("视图", selection: $viewMode) {
@@ -168,6 +197,7 @@ struct BrowserView: View {
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
+                    .accessibilityLabel("清除搜索")
                 }
             }
             .padding(.horizontal, 12)
@@ -329,7 +359,7 @@ struct BrowserView: View {
                 Text("已解压到 \(result.finalURL.path)")
                     .lineLimit(1)
                 Button("在 Finder 中显示") { model.reveal(result.finalURL) }
-            } else if let plan = try? model.makeExtractionPlan() {
+            } else if let plan = extractionPlan {
                 Image(systemName: "arrow.down.right.arrow.up.left")
                 Text(plan.summary)
             } else {
@@ -360,6 +390,16 @@ struct BrowserView: View {
         do {
             extractionPlan = try model.makeExtractionPlan()
         } catch {
+            model.errorMessage = error.localizedDescription
+        }
+    }
+
+    /// 计划只随归档内容/输出设置变化重算，不随进度回调每帧重算。
+    private func refreshExtractionPlan() {
+        do {
+            extractionPlan = try model.makeExtractionPlan()
+        } catch {
+            extractionPlan = nil
             model.errorMessage = error.localizedDescription
         }
     }

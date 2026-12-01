@@ -49,6 +49,29 @@ struct ContentView: View {
         } message: {
             Text(model.errorMessage ?? "")
         }
+        .overlay(alignment: .top) {
+            if let message = model.lastSuccessMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text(message)
+                        .font(.callout)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(.regularMaterial, in: Capsule())
+                .shadow(radius: 8, y: 4)
+                .padding(.top, 12)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .id(message)
+                .task {
+                    try? await Task.sleep(for: .seconds(4))
+                    await MainActor.run {
+                        if model.lastSuccessMessage == message { model.lastSuccessMessage = nil }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -222,7 +245,7 @@ struct PasswordPromptView: View {
                     model.retryWithPassword(password)
                     password = ""
                 }
-                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
                 .disabled(password.isEmpty)
             }
         }

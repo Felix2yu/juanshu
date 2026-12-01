@@ -23,13 +23,18 @@ public struct ProcessResult: Sendable {
 
 public enum ProcessRunnerError: LocalizedError, Sendable {
     case launchFailed(String)
+    case timedOut(String)
 
     public var errorDescription: String? {
         switch self {
         case .launchFailed(let message): "无法启动归档引擎：\(message)"
+        case .timedOut(let message): "归档引擎处理超时：\(message)"
         }
     }
 }
+
+/// 单次子进程的最长执行时间。避免在坏盘 / 网络卷上永久挂起。
+public let juanshuProcessTimeout: Duration = .seconds(900)
 
 public actor ProcessRunner {
     public init() {}
@@ -40,6 +45,7 @@ public actor ProcessRunner {
         standardInput: Data? = nil,
         captureStandardOutput: Bool = true,
         currentDirectoryURL: URL? = nil,
+        timeout: Duration = juanshuProcessTimeout,
         onStandardOutput: (@Sendable (Data) -> Bool)? = nil
     ) async throws -> ProcessResult {
         let process = Process()
@@ -90,41 +96,53 @@ public actor ProcessRunner {
 
         do {
             try process.run()
-            processBox.configureProcessGroup()
         } catch {
             stdoutPipe.fileHandleForReading.readabilityHandler = nil
             stderrPipe.fileHandleForReading.readabilityHandler = nil
             throw ProcessRunnerError.launchFailed(error.localizedDescription)
         }
 
-        let result = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                capture.setContinuation(continuation)
-            }
-        } onCancel: {
+        // 超时与取消都必须真正走到 terminationHandler 收尾后再返回，
+        // 否则调用方会以为已经结束，而子进程可能还在写文件。
+        let deadline = ContinuousClock.now + timeout
+        let timeoutTask = Task {
+            try? await Task.sleep(until: deadline)
+            capture.markTimedOut()
             processBox.terminate()
         }
-        processBox.forceTerminateGroup()
+
+        let result: ProcessResult
+        do {
+            result = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    capture.setContinuation(continuation)
+                }
+            } onCancel: {
+                processBox.terminate()
+            }
+        } catch {
+            timeoutTask.cancel()
+            stdoutPipe.fileHandleForReading.readabilityHandler = nil
+            stderrPipe.fileHandleForReading.readabilityHandler = nil
+            throw error
+        }
+        timeoutTask.cancel()
         stdoutPipe.fileHandleForReading.readabilityHandler = nil
         stderrPipe.fileHandleForReading.readabilityHandler = nil
+        if capture.didTimeOut {
+            throw ProcessRunnerError.timedOut(arguments.first ?? "7zz")
+        }
         return result
     }
 }
 
+/// 7zz 自身不派生子进程，直接对主进程发信号即可完整终止，无需进程组。
 private final class ProcessBox: @unchecked Sendable {
-    let process: Process
+    private let process: Process
     private let lock = NSLock()
     private var terminationRequested = false
-    private var processGroup: Int32?
 
     init(_ process: Process) { self.process = process }
-
-    func configureProcessGroup() {
-        let processIdentifier = process.processIdentifier
-        lock.lock()
-        processGroup = setpgid(processIdentifier, processIdentifier) == 0 ? -processIdentifier : nil
-        lock.unlock()
-    }
 
     func terminate() {
         lock.lock()
@@ -134,25 +152,13 @@ private final class ProcessBox: @unchecked Sendable {
         }
         terminationRequested = true
         let processIdentifier = process.processIdentifier
-        let processGroup = self.processGroup
         lock.unlock()
 
-        kill(processGroup ?? processIdentifier, SIGTERM)
+        kill(processIdentifier, SIGTERM)
         Task {
             try? await Task.sleep(for: .seconds(2))
-            if let processGroup {
-                kill(processGroup, SIGKILL)
-            } else {
-                self.forceKillIfRunning(processIdentifier: processIdentifier)
-            }
+            self.forceKillIfRunning(processIdentifier: processIdentifier)
         }
-    }
-
-    func forceTerminateGroup() {
-        lock.lock()
-        let processGroup = self.processGroup
-        lock.unlock()
-        if let processGroup { kill(processGroup, SIGKILL) }
     }
 
     private func forceKillIfRunning(processIdentifier: Int32) {
@@ -172,6 +178,22 @@ private final class ProcessCapture: @unchecked Sendable {
     private var standardErrorFinished = false
     private var terminated = false
     private var exitCode: Int32 = 0
+    private var timedOut = false
+
+    private(set) var didTimeOut: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return timedOut
+        }
+        set {
+            lock.lock()
+            timedOut = newValue
+            lock.unlock()
+        }
+    }
+
+    func markTimedOut() { didTimeOut = true }
 
     func setContinuation(_ continuation: CheckedContinuation<ProcessResult, Error>) {
         lock.lock()
@@ -188,7 +210,12 @@ private final class ProcessCapture: @unchecked Sendable {
 
     func appendStandardError(_ data: Data) {
         lock.lock()
-        standardError.append(data)
+        // 7zz 异常刷错时 stderr 可能无上限，限制保留量避免内存被撑爆。
+        let limit = 1024 * 1024
+        let remaining = limit - standardError.count
+        if remaining > 0 {
+            standardError.append(data.prefix(remaining))
+        }
         lock.unlock()
     }
 

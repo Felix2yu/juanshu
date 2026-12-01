@@ -47,6 +47,7 @@ public struct ArchiveExtractor: Sendable {
         let stagingRoot = plan.destinationDirectory.appendingPathComponent(".JuanshuStaging", isDirectory: true)
         let stagingURL = stagingRoot.appendingPathComponent("\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)", isDirectory: true)
         try fileManager.createDirectory(at: stagingURL, withIntermediateDirectories: true)
+        Self.writeOwnerFile(in: stagingURL)
         defer {
             try? fileManager.removeItem(at: stagingURL)
             Self.removeStagingRootIfEmpty(stagingRoot)
@@ -173,11 +174,33 @@ public struct ArchiveExtractor: Sendable {
             options: [.skipsSubdirectoryDescendants]
         ) else { return }
         for case let url as URL in enumerator {
-            let owner = url.lastPathComponent.split(separator: "-").first.flatMap { Int32($0) }
-            if let owner, kill(owner, 0) == 0 { continue }
+            if Self.isStagingOwnedByLiveProcess(url) { continue }
             try? FileManager.default.removeItem(at: url)
         }
         Self.removeStagingRootIfEmpty(root)
+    }
+
+    /// 进程级启动标识：每次进程启动生成一次，重启后必然不同，避免 PID 复用误判。
+    private static let processLaunchID = UUID().uuidString
+
+    /// owner 文件记录 PID + 本次进程启动标识。只有两者都匹配才认为仍被活进程占用。
+    /// 没有 owner 文件的历史目录按 PID 判活，保持向后兼容。
+    private static func isStagingOwnedByLiveProcess(_ url: URL) -> Bool {
+        let ownerFile = url.appendingPathComponent(".owner")
+        guard let text = try? String(contentsOf: ownerFile, encoding: .utf8) else {
+            let pid = url.lastPathComponent.split(separator: "-").first.flatMap { Int32($0) }
+            return pid.map { kill($0, 0) == 0 } ?? false
+        }
+        let parts = text.split(separator: ":", maxSplits: 1)
+        guard let pid = parts.first.flatMap({ Int32($0) }),
+              let launchID = parts.dropFirst().first else { return false }
+        guard kill(pid, 0) == 0, launchID == processLaunchID else { return false }
+        return true
+    }
+
+    static func writeOwnerFile(in stagingURL: URL) {
+        let line = "\(ProcessInfo.processInfo.processIdentifier):\(processLaunchID)"
+        try? line.write(to: stagingURL.appendingPathComponent(".owner"), atomically: true, encoding: .utf8)
     }
 
     private static func removeStagingRootIfEmpty(_ root: URL) {

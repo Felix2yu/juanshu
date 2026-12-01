@@ -5,6 +5,12 @@ xcuserdata/
 *.xcuserstate
 .DS_Store
 *.dmg
+*.app/
+*.xcarchive/
+*.appex/
+*.mdimporter/
+*.zip
 .env
 .env.*
 !.env.example
+.workbuddy/

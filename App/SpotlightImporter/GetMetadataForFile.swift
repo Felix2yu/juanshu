@@ -2,9 +2,9 @@ import CoreServices
 import Foundation
 
 // The Metadata framework does not expose a Swift module in the macOS SDK.
-// These are the raw schema key names; kMDItemNumberOfItems is a custom
-// schema key rather than an exported symbol in current SDK headers.
-private let juanshuNumberOfItemsKey = "kMDItemNumberOfItems"
+// kMDItemTextContent / kMDItemKind 是系统内置属性；条目数使用自定义属性，
+// 需在 schema.xml 中声明（见 Resources/schema.xml）才会被 Spotlight 索引。
+private let juanshuNumberOfItemsKey = "com.juanshu.numberOfItems"
 private let juanshuTextContentKey = "kMDItemTextContent"
 private let juanshuKindKey = "kMDItemKind"
 

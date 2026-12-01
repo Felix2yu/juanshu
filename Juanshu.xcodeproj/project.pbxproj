@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		B2C3D4E5F6071829300A1B2C /* schema.xml in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6071829300A1B /* schema.xml */; };
 		18172CA498872335AAC45885 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAD67B028C1C5BDC5D57AD51 /* AppModel.swift */; };
 		2963ED2FD616963D747DE67A /* FinderSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C0B7ABE3F14D2C19DE8C6A2 /* FinderSync.swift */; };
 		2CA49256CDA429A689F762AA /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = DA127650290BB206CA8B9C89 /* Assets.xcassets */; };
@@ -42,6 +43,8 @@
 		F15061795D85EE2738B0B956 /* Launcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6BEA5B268BCFC6EC7F49245 /* Launcher.swift */; };
 		F7B9EE31F40505D9EFA08D28 /* JuanshuCLI.swift in Sources */ = {isa = PBXBuildFile; fileRef = E01E873FFBE025ADF8B2A1F9 /* JuanshuCLI.swift */; };
 		FD3AB3BA75AD4EF31D49217F /* PreviewKit in Frameworks */ = {isa = PBXBuildFile; productRef = 576A510B7B83CE9CF9B2419F /* PreviewKit */; };
+		B3C4D5E6F708192A3B4C5D6E /* PreviewKit in Frameworks */ = {isa = PBXBuildFile; productRef = 576A510B7B83CE9CF9B2419F /* PreviewKit */; };
+		C4D5E6F708192A3B4C5D6E7F /* PreviewKit in Frameworks */ = {isa = PBXBuildFile; productRef = 576A510B7B83CE9CF9B2419F /* PreviewKit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -106,6 +109,7 @@
 		8FADE1ADCC1A48850743DE34 /* ArchiveCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = ArchiveCore; path = Packages/ArchiveCore; sourceTree = SOURCE_ROOT; };
 		9A80C11F869120FD7A48FA93 /* JuanshuApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JuanshuApp.swift; sourceTree = "<group>"; };
 		A67DE83937966F40B3F1CC07 /* 7zz */ = {isa = PBXFileReference; path = 7zz; sourceTree = "<group>"; };
+		A1B2C3D4E5F6071829300A1B /* schema.xml */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = schema.xml; sourceTree = "<group>"; };
 		B34A6F93B89C84D0533A380F /* Juanshu.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Juanshu.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B476B0C00122AD8C5E9934B0 /* PreviewViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewViewController.swift; sourceTree = "<group>"; };
 		C6BEA5B268BCFC6EC7F49245 /* Launcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Launcher.swift; sourceTree = "<group>"; };
@@ -137,6 +141,22 @@
 			files = (
 				7870E925161342ADF4E05AE0 /* ArchiveCore in Frameworks */,
 				E8CFCB9916878FD09D8A3B69 /* ArchiveEngine in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D5E6F708192A3B4C5D6E7F80 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B3C4D5E6F708192A3B4C5D6E /* PreviewKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E6F708192A3B4C5D6E7F8091 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C4D5E6F708192A3B4C5D6E7F /* PreviewKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -177,6 +197,7 @@
 			children = (
 				51DDFEF284D05096BFA567D7 /* ArchivePreview.swift */,
 				2829AF4EF2CE789526C582CF /* GetMetadataForFile.swift */,
+				A1B2C3D4E5F6071829300A1B /* schema.xml */,
 				E4C948C6B03DDABAEA355E58 /* SpotlightImporter.entitlements */,
 			);
 			path = SpotlightImporter;
@@ -296,6 +317,7 @@
 			buildPhases = (
 				3D31382F1F8395DCB4B0FD36 /* Sources */,
 				656FF16AF7CCB9DABB758A6A /* Resources */,
+				D5E6F708192A3B4C5D6E7F80 /* Frameworks */,
 			);
 			buildRules = (
 			);
@@ -303,6 +325,7 @@
 			);
 			name = SpotlightImporter;
 			packageProductDependencies = (
+				576A510B7B83CE9CF9B2419F /* PreviewKit */,
 			);
 			productName = SpotlightImporter;
 			productReference = 38B416401EF5EC98361946E4 /* SpotlightImporter.bundle */;
@@ -379,6 +402,7 @@
 			buildPhases = (
 				E133E8A9CC854E9D4E51E3B1 /* Sources */,
 				3D9FE7FFD5814BEB1A7F9BF6 /* Resources */,
+				E6F708192A3B4C5D6E7F8091 /* Frameworks */,
 			);
 			buildRules = (
 			);
@@ -386,6 +410,7 @@
 			);
 			name = QuickLookExtension;
 			packageProductDependencies = (
+				576A510B7B83CE9CF9B2419F /* PreviewKit */,
 			);
 			productName = QuickLookExtension;
 			productReference = 79B150A3EA4FEC0373B8DC3B /* QuickLookExtension.appex */;
@@ -459,6 +484,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				8BC832804436B4D4881BA735 /* 7zz in Resources */,
+				B2C3D4E5F6071829300A1B2C /* schema.xml in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -501,7 +527,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -e\ndestination=\"${TARGET_BUILD_DIR}/${WRAPPER_NAME}/Contents/Library/Spotlight/JuanshuSpotlightImporter.mdimporter\"\nrm -rf \"${destination}\"\nmkdir -p \"$(dirname \"${destination}\")\"\nditto \"${BUILT_PRODUCTS_DIR}/JuanshuSpotlightImporter.mdimporter\" \"${destination}\"\n";
+			shellScript = "set -euo pipefail\n: \"${TARGET_BUILD_DIR:?TARGET_BUILD_DIR 未设置}\"\n: \"${WRAPPER_NAME:?WRAPPER_NAME 未设置}\"\n: \"${BUILT_PRODUCTS_DIR:?BUILT_PRODUCTS_DIR 未设置}\"\nsource=\"${BUILT_PRODUCTS_DIR}/JuanshuSpotlightImporter.mdimporter\"\ntest -d \"${source}\" || { echo \"找不到 Spotlight 导入器产物：${source}\" >&2; exit 1; }\ndestination=\"${TARGET_BUILD_DIR}/${WRAPPER_NAME}/Contents/Library/Spotlight/JuanshuSpotlightImporter.mdimporter\"\nrm -rf \"${destination}\"\nmkdir -p \"$(dirname \"${destination}\")\"\nditto \"${source}\" \"${destination}\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
@@ -589,6 +615,8 @@
 				CODE_SIGN_ENTITLEMENTS = App/SpotlightImporter/SpotlightImporter.entitlements;
 				COMBINE_HIDPI_IMAGES = YES;
 				INFOPLIST_FILE = App/SpotlightImporter/Info.plist;
+				MARKETING_VERSION = 0.1.5;
+				CURRENT_PROJECT_VERSION = 1;
 				INSTALL_PATH = "$(CONTENTS_FOLDER_PATH)/Library/Spotlight";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"@executable_path/../Frameworks",
@@ -608,6 +636,8 @@
 				CODE_SIGN_ENTITLEMENTS = App/QuickLookExtension/QuickLookExtension.entitlements;
 				COMBINE_HIDPI_IMAGES = YES;
 				INFOPLIST_FILE = App/QuickLookExtension/Info.plist;
+				MARKETING_VERSION = 0.1.5;
+				CURRENT_PROJECT_VERSION = 1;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"@executable_path/../../Frameworks",
 				);
@@ -623,6 +653,8 @@
 				CODE_SIGN_ENTITLEMENTS = App/FinderExtension/FinderExtension.entitlements;
 				COMBINE_HIDPI_IMAGES = YES;
 				INFOPLIST_FILE = App/FinderExtension/Info.plist;
+				MARKETING_VERSION = 0.1.5;
+				CURRENT_PROJECT_VERSION = 1;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"@executable_path/../../Frameworks",
 				);
@@ -639,6 +671,8 @@
 				COMBINE_HIDPI_IMAGES = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
 				INFOPLIST_FILE = App/Info.plist;
+				MARKETING_VERSION = 0.1.5;
+				CURRENT_PROJECT_VERSION = 1;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"@executable_path/../Frameworks",
 				);
@@ -653,6 +687,8 @@
 				CODE_SIGN_ENTITLEMENTS = App/QuickLookExtension/QuickLookExtension.entitlements;
 				COMBINE_HIDPI_IMAGES = YES;
 				INFOPLIST_FILE = App/QuickLookExtension/Info.plist;
+				MARKETING_VERSION = 0.1.5;
+				CURRENT_PROJECT_VERSION = 1;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"@executable_path/../../Frameworks",
 				);
@@ -709,6 +745,8 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				GENERATE_INFOPLIST_FILE = NO;
+				MARKETING_VERSION = 0.1.5;
+				CURRENT_PROJECT_VERSION = 1;
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
@@ -727,6 +765,8 @@
 				CODE_SIGN_ENTITLEMENTS = App/FinderExtension/FinderExtension.entitlements;
 				COMBINE_HIDPI_IMAGES = YES;
 				INFOPLIST_FILE = App/FinderExtension/Info.plist;
+				MARKETING_VERSION = 0.1.5;
+				CURRENT_PROJECT_VERSION = 1;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"@executable_path/../../Frameworks",
 				);
@@ -742,6 +782,8 @@
 				CODE_SIGN_ENTITLEMENTS = App/SpotlightImporter/SpotlightImporter.entitlements;
 				COMBINE_HIDPI_IMAGES = YES;
 				INFOPLIST_FILE = App/SpotlightImporter/Info.plist;
+				MARKETING_VERSION = 0.1.5;
+				CURRENT_PROJECT_VERSION = 1;
 				INSTALL_PATH = "$(CONTENTS_FOLDER_PATH)/Library/Spotlight";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"@executable_path/../Frameworks",
@@ -762,6 +804,8 @@
 				COMBINE_HIDPI_IMAGES = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
 				INFOPLIST_FILE = App/Info.plist;
+				MARKETING_VERSION = 0.1.5;
+				CURRENT_PROJECT_VERSION = 1;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"@executable_path/../Frameworks",
 				);
@@ -837,6 +881,8 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				GENERATE_INFOPLIST_FILE = NO;
+				MARKETING_VERSION = 0.1.5;
+				CURRENT_PROJECT_VERSION = 1;
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;

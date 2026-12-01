@@ -86,7 +86,23 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        guard let model, model.hasActiveOperations else { return true }
+        // 有操作在跑时先取消并等待子进程收尾，再退出。
+        Task { @MainActor in
+            await model.shutdown()
+            NSApp.terminate(nil)
+        }
+        return false
+    }
+
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let model, model.hasActiveOperations else { return .terminateNow }
+        // 系统发起的退出（⌘Q /  logout）同样要等子进程结束。
+        Task { @MainActor in
+            await model.shutdown()
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     public func applicationWillTerminate(_ notification: Notification) {

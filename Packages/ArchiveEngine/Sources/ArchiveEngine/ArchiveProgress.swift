@@ -10,19 +10,20 @@ public final class ArchiveProgressEstimator: @unchecked Sendable {
 
     public func update(_ fraction: Double) -> ArchiveProgress {
         lock.lock()
-        lastFraction = min(1, max(0, fraction))
+        let current = min(1, max(0, fraction))
+        lastFraction = current
         let elapsed = startedAt.duration(to: .now)
         lock.unlock()
         let seconds = TimeInterval(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
         let remaining: TimeInterval?
-        if lastFraction >= 0.99 {
+        if current >= 0.99 {
             remaining = 0
-        } else if lastFraction > 0.005, seconds > 0.25 {
-            remaining = max(0, seconds * (1 - lastFraction) / lastFraction)
+        } else if current > 0.005, seconds > 0.25 {
+            remaining = max(0, seconds * (1 - current) / current)
         } else {
             remaining = nil
         }
-        return ArchiveProgress(fractionCompleted: lastFraction, estimatedSecondsRemaining: remaining)
+        return ArchiveProgress(fractionCompleted: current, estimatedSecondsRemaining: remaining)
     }
 
     public func finish() -> ArchiveProgress {

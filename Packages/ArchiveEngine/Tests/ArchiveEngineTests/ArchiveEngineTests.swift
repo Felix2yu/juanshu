@@ -87,6 +87,40 @@ struct SevenZipEngineTests {
         #expect(try String(contentsOf: output.appendingPathComponent("secret.txt"), encoding: .utf8) == "classified")
     }
 
+    @Test func sevenZipHeaderEncryptionUsesStandardInputPassword() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let input = directory.appendingPathComponent("secret.txt")
+        try "header encrypted".write(to: input, atomically: true, encoding: .utf8)
+        let engine = SevenZipEngine(executableURL: sevenZipExecutableURL())
+        let archive = directory.appendingPathComponent("locked.7z")
+        let options = ArchiveCreationOptions(
+            compressionLevel: 5,
+            password: "stdin secret",
+            encryptHeaders: true,
+            testAfterCreation: false
+        )
+        _ = try await engine.createArchive(
+            format: .sevenZip,
+            inputURLs: [input],
+            outputURL: archive,
+            options: options,
+            onProgress: nil
+        )
+
+        // 头加密时无密码连目录都读不到；密码经 stdin 传入后可读。
+        await #expect(throws: (any Error).self) {
+            _ = try await engine.listArchive(at: archive, password: nil)
+        }
+        let entries = try await engine.listArchive(at: archive, password: "stdin secret")
+        #expect(entries.first?.name == "secret.txt")
+        let output = directory.appendingPathComponent("output", isDirectory: true)
+        try await engine.extractAll(from: archive, password: "stdin secret", to: output)
+        #expect(try String(contentsOf: output.appendingPathComponent("secret.txt"), encoding: .utf8) == "header encrypted")
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["JUANSHU_TEST_RAR"] != nil))
     func rarReadOnlyRoundTrip() async throws {
         let samplePath = try #require(ProcessInfo.processInfo.environment["JUANSHU_TEST_RAR"])

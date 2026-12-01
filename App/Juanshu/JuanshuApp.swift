@@ -6,7 +6,7 @@ struct JuanshuApp: App {
 
     var body: some Scene {
         Settings {
-            EmptyView()
+            SettingsView(settings: model.settings) { model.showFinderGuide = true }
         }
         .commands {
             CommandGroup(replacing: .newItem) {
@@ -18,7 +18,7 @@ struct JuanshuApp: App {
                     .keyboardShortcut("n")
                 Divider()
                 Button("关闭归档") { model.close() }
-                    .keyboardShortcut("w")
+                    .keyboardShortcut("w", modifiers: [.command, .option])
                     .disabled(model.snapshot == nil)
             }
         }
