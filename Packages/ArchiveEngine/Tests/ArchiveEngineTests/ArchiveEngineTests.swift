@@ -239,7 +239,8 @@ struct SevenZipEngineTests {
                 onProgress: nil
             )
             #expect(!result.outputURLs.isEmpty, "\(format.rawValue) 应创建成功")
-            #expect(try engine.listArchive(at: result.outputURLs[0], password: nil).count > 0)
+            let verifiedEntries = try await engine.listArchive(at: result.outputURLs[0], password: nil)
+            #expect(!verifiedEntries.isEmpty, "\(format.rawValue) 应可列出条目")
         }
     }
 
