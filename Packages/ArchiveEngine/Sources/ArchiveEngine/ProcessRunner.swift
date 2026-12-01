@@ -107,6 +107,9 @@ public actor ProcessRunner {
         let deadline = ContinuousClock.now + timeout
         let timeoutTask = Task {
             try? await Task.sleep(until: deadline)
+            // sleep 被取消时 Task.sleep 抛错，不会走到这里；但进程可能刚刚正常
+            // 结束、terminationHandler 尚未触发超时任务的取消，需再确认一次。
+            guard !capture.isTerminated else { return }
             capture.markTimedOut()
             processBox.terminate()
         }
@@ -191,6 +194,13 @@ private final class ProcessCapture: @unchecked Sendable {
             timedOut = newValue
             lock.unlock()
         }
+    }
+
+    /// 进程已正常终止后，超时任务即便抢跑也不得标记超时。
+    var isTerminated: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return terminated
     }
 
     func markTimedOut() { didTimeOut = true }
