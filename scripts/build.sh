@@ -4,34 +4,38 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIGURATION="${CONFIGURATION:-Release}"
+DERIVED_DATA="$ROOT/.build/derived"
 
-if ! command -v xcodebuild >/dev/null 2>&1; then
-  echo "错误：未找到 xcodebuild，请安装完整 Xcode。" >&2
-  exit 1
-fi
+for tool in xcodebuild xcodegen; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "错误：未找到 $tool，请安装完整 Xcode 与 XcodeGen。" >&2
+    exit 1
+  fi
+done
 if ! xcodebuild -version >/dev/null 2>&1; then
   echo "错误：xcodebuild 不可用（当前可能只有 Command Line Tools）。请安装完整 Xcode 并执行 sudo xcode-select -s /Applications/Xcode.app。" >&2
   exit 1
 fi
 
+echo "==> 从 project.yml 生成工程"
+(cd "$ROOT" && xcodegen generate --project Juanshu.xcodeproj)
+
 echo "==> 构建 卷舒 ($CONFIGURATION, ad-hoc 签名)"
-# 清理可能过期的 SwiftPM 中间产物，避免模块解析失败。
+# 清理可能过期的 SwiftPM 中间产物；用 scheme 让 Xcode 正确解析本地包依赖。
 rm -rf "$ROOT"/Packages/*/build
-# 不覆盖 CONFIGURATION_BUILD_DIR：SwiftPM 包的 modulemap 依赖默认构建布局。
 xcodebuild \
   -project "$ROOT/Juanshu.xcodeproj" \
-  -target Juanshu \
+  -scheme Juanshu \
   -configuration "$CONFIGURATION" \
+  -derivedDataPath "$DERIVED_DATA" \
   CODE_SIGN_STYLE=Manual \
   CODE_SIGN_IDENTITY=- \
   ONLY_ACTIVE_ARCH=NO \
   build
 
-APP=$(find "$HOME/Library/Developer/Xcode/DerivedData" \
-  -type d -path "*/Build/Products/$CONFIGURATION/Juanshu.app" \
-  -print0 2>/dev/null | xargs -0 ls -dt 2>/dev/null | head -1)
-if [ -z "$APP" ] || [ ! -d "$APP" ]; then
-  echo "错误：构建完成但未找到产物。" >&2
+APP="$DERIVED_DATA/Build/Products/$CONFIGURATION/Juanshu.app"
+if [ ! -d "$APP" ]; then
+  echo "错误：构建完成但未找到产物：$APP" >&2
   exit 1
 fi
 echo "==> 产物：$APP"

@@ -135,3 +135,13 @@ targets:
       CODE_SIGN_ENTITLEMENTS: App/FinderExtension/FinderExtension.entitlements
       LD_RUNPATH_SEARCH_PATHS:
         - "@executable_path/../../Frameworks"
+schemes:
+  Juanshu:
+    build:
+      targets:
+        Juanshu: [build, run]
+      configuration: Release
+    run:
+      config: Release
+    archive:
+      config: Release

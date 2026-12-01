@@ -64,6 +64,12 @@ jobs:
           echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
           xcodebuild -version
 
+      - name: 从 project.yml 生成工程（含 scheme）
+        run: |
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+          xcodegen generate --project Juanshu.xcodeproj
+          test -d Juanshu.xcodeproj/xcshareddata/xcschemes/Juanshu.xcscheme
+
       - name: 校验 plist / schema / 工程文件
         run: |
           plutil -lint App/Info.plist \
@@ -77,11 +83,12 @@ jobs:
         run: |
           # self-hosted runner 上的 SwiftPM 中间产物缓存会让模块解析失败，先清理。
           rm -rf Packages/*/build .build
-          # 不覆盖 CONFIGURATION_BUILD_DIR：SwiftPM 包的 modulemap 依赖默认构建布局。
+          # 用 scheme 而非 target，让 Xcode 按依赖图正确设置本地 SwiftPM 包的模块搜索路径。
           xcodebuild \
             -project Juanshu.xcodeproj \
-            -target Juanshu \
+            -scheme Juanshu \
             -configuration Release \
+            -derivedDataPath .build/derived \
             CODE_SIGN_STYLE=Manual \
             CODE_SIGN_IDENTITY=- \
             ONLY_ACTIVE_ARCH=NO \
@@ -89,10 +96,8 @@ jobs:
 
       - name: 校验产物签名与结构
         run: |
-          APP=$(find "$HOME/Library/Developer/Xcode/DerivedData" \
-            -type d -path '*/Build/Products/Release/Juanshu.app' \
-            -print0 2>/dev/null | xargs -0 ls -dt 2>/dev/null | head -1)
-          test -n "$APP" || { echo "找不到 Juanshu.app 产物" >&2; exit 1; }
+          APP=".build/derived/Build/Products/Release/Juanshu.app"
+          test -d "$APP" || { echo "找不到 Juanshu.app 产物" >&2; exit 1; }
           echo "APP=$APP"
           codesign --verify --deep --strict "$APP"
           test -x "$APP/Contents/MacOS/Juanshu"
