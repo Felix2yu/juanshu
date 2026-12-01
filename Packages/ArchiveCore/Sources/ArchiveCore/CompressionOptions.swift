@@ -56,7 +56,12 @@ public struct CompressionPreset: Identifiable, Sendable, Hashable {
                 CompressionPreset(id: "7z-maximum", displayName: "最大压缩", detail: "更大字典，适合长期归档", compressionLevel: 9, solid: true, dictionarySizeBytes: 64 * 1024 * 1024),
                 CompressionPreset(id: "7z-split", displayName: "4 GiB 分卷", detail: "推荐参数，每卷 4 GiB", compressionLevel: 5, solid: true, dictionarySizeBytes: 16 * 1024 * 1024, volumeSizeBytes: 4 * 1024 * 1024 * 1024)
             ]
-        // RAR 与所有只读格式不提供创建预设。
+        case .gzip, .bzip2, .xz:
+            // 单流压缩仅一个级别档位可调，无固实/字典概念。
+            return [
+                CompressionPreset(id: "\(format.rawValue)-recommended", displayName: "推荐", detail: "单个文件的标准压缩", compressionLevel: 6)
+            ]
+        // RAR 与其余只读格式不提供创建预设。
         default:
             return []
         }

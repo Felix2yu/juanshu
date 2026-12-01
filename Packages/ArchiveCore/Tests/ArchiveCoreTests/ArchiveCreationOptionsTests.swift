@@ -76,10 +76,14 @@ struct ArchiveFormatDetectionTests {
         }
     }
 
-    @Test func onlyThreeFormatsAreCreatable() {
-        #expect(ArchiveFormat.allCases.filter(\.isCreatable) == [.zip, .tar, .sevenZip])
+    @Test func creatableFormatsAndSingleStreamFlags() {
+        #expect(ArchiveFormat.allCases.filter(\.isCreatable) == [.zip, .tar, .sevenZip, .gzip, .bzip2, .xz])
+        #expect(ArchiveFormat.allCases.filter(\.isSingleStream) == [.gzip, .bzip2, .xz])
         for format in ArchiveFormat.allCases where !format.isCreatable {
             #expect(CompressionPreset.presets(for: format).isEmpty)
+        }
+        for format in ArchiveFormat.allCases where format.isSingleStream {
+            #expect(CompressionPreset.presets(for: format).contains { $0.id.hasSuffix("recommended") })
         }
     }
 

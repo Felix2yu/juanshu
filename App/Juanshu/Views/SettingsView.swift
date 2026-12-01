@@ -28,6 +28,9 @@ struct SettingsView: View {
                             Text("ZIP").tag(ArchiveFormat.zip)
                             Text("TAR").tag(ArchiveFormat.tar)
                             Text("7z").tag(ArchiveFormat.sevenZip)
+                            Text("GZIP").tag(ArchiveFormat.gzip)
+                            Text("BZIP2").tag(ArchiveFormat.bzip2)
+                            Text("XZ").tag(ArchiveFormat.xz)
                         }
                         .labelsHidden()
                         .pickerStyle(.inline)

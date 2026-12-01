@@ -59,10 +59,17 @@ struct NewArchiveSheet: View {
                         Text("ZIP").tag(ArchiveFormat.zip)
                         Text("TAR").tag(ArchiveFormat.tar)
                         Text("7z").tag(ArchiveFormat.sevenZip)
+                        Text("GZIP").tag(ArchiveFormat.gzip)
+                        Text("BZIP2").tag(ArchiveFormat.bzip2)
+                        Text("XZ").tag(ArchiveFormat.xz)
                     }
                     .pickerStyle(.segmented)
                     .onChange(of: format) { _, newValue in
-                        if !supportsPassword { usePassword = false }
+                        let newSupportsPassword = newValue == .zip || newValue == .sevenZip
+                        if !newSupportsPassword {
+                            usePassword = false
+                            password = ""
+                        }
                         let recommended = CompressionPreset.presets(for: newValue).first { $0.id.hasSuffix("recommended") }
                             ?? CompressionPreset.presets(for: newValue).first
                         if let recommended { apply(recommended) }
@@ -108,6 +115,12 @@ struct NewArchiveSheet: View {
                                 }
                             }
                         }
+                    }
+
+                    if format.isSingleStream {
+                        Label("\(format.displayName) 只能压缩一个文件，不支持文件夹与密码。", systemImage: "info.circle")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
 
                     if let errorMessage {
@@ -237,7 +250,8 @@ struct NewArchiveSheet: View {
                     Toggle("同时加密文件名", isOn: $encryptHeaders)
                 }
             } else if !supportsPassword {
-                Text("TAR 不提供加密。").font(.caption).foregroundStyle(.secondary)
+                Text(format == .tar ? "TAR 不提供加密。" : "\(format.displayName) 不支持加密；需要加密请改用 ZIP 或 7z。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -300,10 +314,14 @@ struct NewArchiveSheet: View {
     }
 
     private var canCreate: Bool {
-        !isCreating && !inputURLs.isEmpty &&
-        !outputName.trimmingCharacters(in: .whitespaces).isEmpty &&
-        (!usePassword || !password.isEmpty) &&
-        (manifest?.includedFileCount ?? 0) > 0
+        guard !isCreating, !inputURLs.isEmpty,
+              !outputName.trimmingCharacters(in: .whitespaces).isEmpty,
+              !usePassword || !password.isEmpty,
+              let manifest else { return false }
+        if format.isSingleStream {
+            return manifest.includedFileCount == 1 && manifest.included.allSatisfy { !$0.isDirectory }
+        }
+        return manifest.includedFileCount > 0
     }
 
     private func apply(_ preset: CompressionPreset) {

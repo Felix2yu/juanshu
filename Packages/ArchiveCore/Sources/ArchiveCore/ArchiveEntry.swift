@@ -31,7 +31,15 @@ public enum ArchiveFormat: String, Codable, Sendable, CaseIterable, Identifiable
     /// 本应用界面是否提供创建该格式。只读格式即使 7zz 能写也不暴露。
     public var isCreatable: Bool {
         switch self {
-        case .zip, .tar, .sevenZip: true
+        case .zip, .tar, .sevenZip, .gzip, .bzip2, .xz: true
+        default: false
+        }
+    }
+
+    /// 单流压缩格式：只能处理一个文件，不支持密码与目录。
+    public var isSingleStream: Bool {
+        switch self {
+        case .gzip, .bzip2, .xz: true
         default: false
         }
     }
@@ -260,6 +268,7 @@ public enum ArchiveError: LocalizedError, Sendable, Equatable {
     case allFilesFiltered
     case archiveTestFailed
     case unsupportedOperation(String)
+    case singleStreamRequiresSingleFile(String)
 
     public var errorDescription: String? {
         switch self {
@@ -307,6 +316,8 @@ public enum ArchiveError: LocalizedError, Sendable, Equatable {
             "归档完整性测试失败"
         case .unsupportedOperation(let message):
             message
+        case .singleStreamRequiresSingleFile(let name):
+            "\(name) 是单流压缩格式，只能压缩一个文件。如需打包多个文件或文件夹，请改用 ZIP、TAR 或 7z。"
         }
     }
 }

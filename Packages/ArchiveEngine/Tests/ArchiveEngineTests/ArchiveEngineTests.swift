@@ -212,6 +212,66 @@ struct SevenZipEngineTests {
         #expect(start.duration(to: .now) < .seconds(8))
     }
 
+    @Test func singleStreamFormatsRoundTrip() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let input = directory.appendingPathComponent("payload.txt")
+        try "stream payload".write(to: input, atomically: true, encoding: .utf8)
+        let engine = SevenZipEngine(executableURL: sevenZipExecutableURL())
+
+        for (format, ext) in [(ArchiveFormat.gzip, "gz"), (.bzip2, "bz2"), (.xz, "xz")] {
+            let archive = directory.appendingPathComponent("out.\(ext)")
+            try await engine.createArchive(
+                format: format,
+                inputURLs: [input],
+                outputURL: archive,
+                compressionLevel: 6,
+                password: nil,
+                encryptHeaders: false
+            )
+            let entries = try await engine.listArchive(at: archive, password: nil)
+            #expect(entries.first?.name == "payload.txt")
+            let output = directory.appendingPathComponent("out-\(ext)", isDirectory: true)
+            try await engine.extractAll(from: archive, password: nil, to: output)
+            #expect(try String(contentsOf: output.appendingPathComponent("payload.txt"), encoding: .utf8) == "stream payload")
+        }
+    }
+
+    @Test func singleStreamFormatsRejectMultipleFilesAndPasswords() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let first = directory.appendingPathComponent("a.txt")
+        let second = directory.appendingPathComponent("b.txt")
+        try "a".write(to: first, atomically: true, encoding: .utf8)
+        try "b".write(to: second, atomically: true, encoding: .utf8)
+        let engine = SevenZipEngine(executableURL: sevenZipExecutableURL())
+
+        await #expect(throws: ArchiveError.singleStreamRequiresSingleFile("Gzip")) {
+            try await engine.createArchive(
+                format: .gzip,
+                inputURLs: [first, second],
+                outputURL: directory.appendingPathComponent("multi.gz"),
+                compressionLevel: 6,
+                password: nil,
+                encryptHeaders: false
+            )
+        }
+        await #expect(throws: ArchiveError.unsupportedOperation) {
+            try await engine.createArchive(
+                format: .xz,
+                inputURLs: [first],
+                outputURL: directory.appendingPathComponent("secret.xz"),
+                compressionLevel: 6,
+                password: "should-be-rejected",
+                encryptHeaders: false
+            )
+        }
+    }
+
     @Test func encryptedSevenZipRequiresCorrectPassword() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

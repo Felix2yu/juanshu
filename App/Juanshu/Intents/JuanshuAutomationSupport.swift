@@ -47,9 +47,12 @@ enum JuanshuAutomationSupport {
         case "zip": .zip
         case "tar": .tar
         case "7z", "sevenzip", "seven-zip": .sevenZip
+        case "gzip", "gz": .gzip
+        case "bzip2", "bz2": .bzip2
+        case "xz": .xz
         case "rar": .rar
         default:
-            throw ArchiveError.unsupportedOperation("不支持的格式“\(value)”；可用：zip、tar、7z、rar（rar 仅支持读取）")
+            throw ArchiveError.unsupportedOperation("不支持的格式“\(value)”；可用：zip、tar、7z、gzip、bzip2、xz 创建；rar 仅支持读取")
         }
     }
 

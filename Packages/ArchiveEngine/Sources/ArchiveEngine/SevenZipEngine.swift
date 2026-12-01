@@ -129,6 +129,17 @@ public actor SevenZipEngine: ArchiveEngine {
         )
         guard manifest.includedFileCount > 0 else { throw ArchiveError.allFilesFiltered }
 
+        // 单流格式（gzip/bzip2/xz）7zz 只接受一个文件，传多文件/目录会 E_INVALIDARG。
+        // 同时密码会被 7zz 静默忽略，必须显式拒绝，避免生成未加密包让用户误以为已加密。
+        if format.isSingleStream {
+            guard manifest.includedFileCount == 1, manifest.included.allSatisfy({ !$0.isDirectory }) else {
+                throw ArchiveError.singleStreamRequiresSingleFile(format.displayName)
+            }
+            guard options.password == nil || options.password?.isEmpty == true else {
+                throw ArchiveError.unsupportedOperation("\(format.displayName) 不支持密码；需要加密请改用 ZIP 或 7z。")
+            }
+        }
+
         let stagingRoot = outputDirectory.appendingPathComponent(".JuanshuStaging", isDirectory: true)
         let stagingURL = stagingRoot.appendingPathComponent("\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)", isDirectory: true)
         let payloadURL = stagingURL.appendingPathComponent("payload", isDirectory: true)
@@ -183,8 +194,13 @@ public actor SevenZipEngine: ArchiveEngine {
         }
         arguments.append(temporaryURL.path)
         arguments.append("--")
-        let rootNames = Set(manifest.included.map { $0.relativePath.split(separator: "/").first.map(String.init) ?? $0.relativePath })
-        arguments.append(contentsOf: rootNames.sorted())
+        if format.isSingleStream {
+            // 单流格式必须指向具体文件，不能用容器根目录名。
+            arguments.append(manifest.included[0].relativePath)
+        } else {
+            let rootNames = Set(manifest.included.map { $0.relativePath.split(separator: "/").first.map(String.init) ?? $0.relativePath })
+            arguments.append(contentsOf: rootNames.sorted())
+        }
 
         let estimator = ArchiveProgressEstimator()
         let parser = SevenZipProgressParser()
