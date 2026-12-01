@@ -92,6 +92,44 @@ struct ArchiveFormatDetectionTests {
     }
 }
 
+@Suite("FormatCapabilities")
+struct FormatCapabilitiesTests {
+    @Test func everyCreatableFormatHasCapabilities() {
+        for format in ArchiveFormat.allCases where format.isCreatable {
+            #expect(format.capabilities != nil, "\(format.rawValue) 应有能力表")
+        }
+        for format in ArchiveFormat.allCases where !format.isCreatable {
+            #expect(format.capabilities == nil, "\(format.rawValue) 不应有能力表")
+        }
+    }
+
+    @Test func capabilityRulesMatchSevenZip() {
+        let sevenZip = ArchiveFormat.sevenZip.capabilities!
+        #expect(sevenZip.supportsSolid)
+        #expect(sevenZip.supportsHeaderEncryption)
+        #expect(sevenZip.dictionaryOptions != nil)
+
+        let zip = ArchiveFormat.zip.capabilities!
+        #expect(!zip.supportsSolid)
+        #expect(zip.dictionaryOptions == nil) // 实测 zip 传 -md 失败
+        #expect(zip.supportsPassword)
+
+        let tar = ArchiveFormat.tar.capabilities!
+        #expect(tar.levelRange == nil)
+        #expect(!tar.supportsThreads)
+        #expect(!tar.supportsPassword)
+
+        for format in [ArchiveFormat.gzip, .bzip2, .xz] {
+            let caps = format.capabilities!
+            #expect(caps.requiresSingleFile)
+            #expect(!caps.supportsPassword)
+        }
+        #expect(ArchiveFormat.bzip2.capabilities!.dictionaryOptions != nil)
+        #expect(ArchiveFormat.gzip.capabilities!.dictionaryOptions == nil)
+        #expect(ArchiveFormat.xz.capabilities!.supportsSolid)
+    }
+}
+
 @Suite("CompressionPreset")
 struct CompressionPresetTests {
     @Test func formatSpecificPresets() {

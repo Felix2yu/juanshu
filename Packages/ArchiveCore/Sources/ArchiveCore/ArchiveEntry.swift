@@ -138,6 +138,15 @@ public enum ArchiveFormat: String, Codable, Sendable, CaseIterable, Identifiable
                 return format
             }
         }
+        // 分卷首片：.7z.001 / .zip.001 / .tar.001 等，去掉 .001 后再判一次。
+        if let stem = path.split(separator: "/").last, stem.hasSuffix(".001") {
+            let base = String(stem.dropLast(4))
+            if let inner = allCases.first(where: { format in
+                format.pathExtensions.contains { base.hasSuffix(".\($0.lowercased())") }
+            }) {
+                return inner
+            }
+        }
         return nil
     }
 }

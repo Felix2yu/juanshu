@@ -182,11 +182,12 @@ public actor SevenZipEngine: ArchiveEngine {
         let temporaryURL = outputDirectory.appendingPathComponent(".\(outputURL.lastPathComponent).juanshu-\(UUID().uuidString).tmp")
         defer { try? fileManager.removeItem(at: temporaryURL) }
 
+        let capabilities = format.capabilities
         var arguments = ["a", "-t\(Self.sevenZipType(format))", "-y", "-bsp1", "-bso1"]
-        if format != .tar {
+        if capabilities?.levelRange != nil {
             arguments.append("-mx=\(options.compressionLevel)")
         }
-        if let password = options.password, !password.isEmpty {
+        if let password = options.password, !password.isEmpty, capabilities?.supportsPassword == true {
             // 7zz 只有在看到 -p 时才加密；密码本身经 stdin 传入，不进 argv。
             arguments.append("-p")
             if format == .zip {
@@ -195,16 +196,17 @@ public actor SevenZipEngine: ArchiveEngine {
                 arguments.append("-mhe=on")
             }
         }
-        if format == .sevenZip {
+        if capabilities?.supportsSolid == true {
             arguments.append(options.solid ? "-ms=on" : "-ms=off")
-            if options.dictionarySizeBytes > 0 {
-                arguments.append("-md=\(Self.sevenZipSize(options.dictionarySizeBytes))")
-            }
         }
-        if options.threadCount > 0, format != .tar {
+        // 只接受能力表内的精确档位，避免把 16 MiB 误传成 bzip2 的块大小（越界会失败）。
+        if let sizes = capabilities?.dictionaryOptions, sizes.contains(options.dictionarySizeBytes) {
+            arguments.append("-md=\(Self.sevenZipSize(options.dictionarySizeBytes))")
+        }
+        if capabilities?.supportsThreads == true, options.threadCount > 0 {
             arguments.append("-mmt=\(options.threadCount)")
         }
-        if options.volumeSizeBytes > 0, format != .tar {
+        if capabilities?.supportsVolumes == true, options.volumeSizeBytes > 0 {
             arguments.append("-v\(options.volumeSizeBytes)b")
         }
         arguments.append(temporaryURL.path)

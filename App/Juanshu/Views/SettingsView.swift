@@ -63,6 +63,12 @@ struct SettingsView: View {
                     .disabled(settings.defaultFormat == .tar)
                 }
 
+                if let caps = settings.defaultFormat.capabilities {
+                    Text(Self.capabilitySummary(caps))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
                 LabeledContent("默认输出位置") {
                     Menu {
                         Picker("默认输出位置", selection: $settings.defaultDestination) {
@@ -239,5 +245,15 @@ struct FinderGuideView: View {
             Text(text)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private static func capabilitySummary(_ caps: FormatCapabilities) -> String {
+        var parts: [String] = []
+        if caps.requiresSingleFile { parts.append("仅单个文件") }
+        if caps.supportsPassword { parts.append("支持加密") }
+        if caps.supportsSolid { parts.append("固实压缩") }
+        if caps.dictionaryOptions != nil { parts.append(caps.format == .bzip2 ? "可调块大小" : "可调字典") }
+        if caps.supportsVolumes { parts.append("支持分卷") }
+        return parts.isEmpty ? "纯打包，不压缩" : parts.joined(separator: " · ")
     }
 }

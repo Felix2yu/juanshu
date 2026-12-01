@@ -212,6 +212,37 @@ struct SevenZipEngineTests {
         #expect(start.duration(to: .now) < .seconds(8))
     }
 
+    @Test func everyCreatableFormatAcceptsFullOptionSet() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let input = directory.appendingPathComponent("payload.txt")
+        try "payload".write(to: input, atomically: true, encoding: .utf8)
+        let engine = SevenZipEngine(executableURL: sevenZipExecutableURL())
+        // UI 可能携带全部默认值；引擎必须按能力表裁剪，不能把 -md 传给 zip/gzip。
+        let fullOptions = ArchiveCreationOptions(
+            compressionLevel: 6,
+            solid: true,
+            dictionarySizeBytes: 16 * 1024 * 1024,
+            threadCount: 4,
+            volumeSizeBytes: 0
+        )
+
+        for format in ArchiveFormat.allCases where format.isCreatable {
+            let archive = directory.appendingPathComponent("\(format.rawValue).\(format.fileExtension)")
+            let result = try await engine.createArchive(
+                format: format,
+                inputURLs: [input],
+                outputURL: archive,
+                options: fullOptions,
+                onProgress: nil
+            )
+            #expect(!result.outputURLs.isEmpty, "\(format.rawValue) 应创建成功")
+            #expect(try engine.listArchive(at: result.outputURLs[0], password: nil).count > 0)
+        }
+    }
+
     @Test func singleStreamFormatsRoundTrip() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

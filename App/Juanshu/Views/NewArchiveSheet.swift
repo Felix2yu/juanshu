@@ -35,8 +35,8 @@ struct NewArchiveSheet: View {
         _selectedPresetID = State(initialValue: CompressionPreset.presets(for: model.settings.defaultFormat).first { $0.compressionLevel == model.settings.compressionLevel }?.id ?? "custom")
     }
 
-    private var supportsPassword: Bool { format == .zip || format == .sevenZip }
-    private var supportsAdvanced: Bool { format == .sevenZip }
+    private var capabilities: FormatCapabilities? { format.capabilities }
+    private var supportsPassword: Bool { capabilities?.supportsPassword == true }
     private var presets: [CompressionPreset] { CompressionPreset.presets(for: format) }
     private var filterRuleSet: ArchiveFilterRuleSet {
         ArchiveFilterRuleSet(rules: filterRules, excludeMetadata: excludeMetadata)
@@ -65,13 +65,13 @@ struct NewArchiveSheet: View {
                     }
                     .pickerStyle(.segmented)
                     .onChange(of: format) { _, newValue in
-                        let newSupportsPassword = newValue == .zip || newValue == .sevenZip
-                        if !newSupportsPassword {
+                        if newValue.capabilities?.supportsPassword != true {
                             usePassword = false
                             password = ""
                         }
-                        let recommended = CompressionPreset.presets(for: newValue).first { $0.id.hasSuffix("recommended") }
-                            ?? CompressionPreset.presets(for: newValue).first
+                        if newValue != .sevenZip { encryptHeaders = false }
+                        let newPresets = CompressionPreset.presets(for: newValue)
+                        let recommended = newPresets.first { $0.id.hasSuffix("recommended") } ?? newPresets.first
                         if let recommended { apply(recommended) }
                     }
 
@@ -82,23 +82,9 @@ struct NewArchiveSheet: View {
                     TextField("归档名称", text: $outputName)
                         .textFieldStyle(.roundedBorder)
 
-                    if format != .tar {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text("压缩级别")
-                                Slider(value: Binding(get: { Double(compressionLevel) }, set: {
-                                    compressionLevel = Int($0)
-                                    selectedPresetID = CompressionPreset.custom.id
-                                }), in: 0...9, step: 1)
-                                Text("\(compressionLevel)").monospacedDigit().frame(width: 24)
-                            }
-                            if let preset = presets.first(where: { $0.id == selectedPresetID }) {
-                                Text(preset.detail).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
+                    if let capabilities {
+                        optionsSection(capabilities)
                     }
-
-                    if supportsAdvanced { advancedSection }
 
                     encryptionSection
                     filterSection
@@ -202,41 +188,78 @@ struct NewArchiveSheet: View {
         }
     }
 
-    private var advancedSection: some View {
-        DisclosureGroup("高级 7z 选项") {
-            VStack(alignment: .leading, spacing: 12) {
-                Toggle("固实压缩", isOn: Binding(get: { solid }, set: { solid = $0; selectedPresetID = CompressionPreset.custom.id }))
-
-                Picker("字典大小", selection: $dictionarySizeBytes) {
-                    Text("64 KiB").tag(UInt64(64 * 1024))
-                    Text("1 MiB").tag(UInt64(1024 * 1024))
-                    Text("4 MiB").tag(UInt64(4 * 1024 * 1024))
-                    Text("16 MiB").tag(UInt64(16 * 1024 * 1024))
-                    Text("32 MiB").tag(UInt64(32 * 1024 * 1024))
-                    Text("64 MiB").tag(UInt64(64 * 1024 * 1024))
+    /// 按格式能力渲染选项；只显示该格式真正支持的项。
+    @ViewBuilder
+    private func optionsSection(_ caps: FormatCapabilities) -> some View {
+        if let range = caps.levelRange {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("压缩级别")
+                    Slider(value: Binding(get: { Double(compressionLevel) }, set: {
+                        compressionLevel = Int($0)
+                        selectedPresetID = CompressionPreset.custom.id
+                    }), in: Double(range.lowerBound)...Double(range.upperBound), step: 1)
+                    Text("\(compressionLevel)").monospacedDigit().frame(width: 24)
                 }
-                .onChange(of: dictionarySizeBytes) { _, _ in selectedPresetID = CompressionPreset.custom.id }
-
-                Picker("线程", selection: $threadCount) {
-                    Text("自动").tag(0)
-                    Text("1").tag(1)
-                    Text("2").tag(2)
-                    Text("4").tag(4)
-                    Text("8").tag(8)
+                if let preset = presets.first(where: { $0.id == selectedPresetID }) {
+                    Text(preset.detail).font(.caption).foregroundStyle(.secondary)
                 }
-                .onChange(of: threadCount) { _, _ in selectedPresetID = CompressionPreset.custom.id }
-
-                Picker("分卷大小", selection: $volumeSizeBytes) {
-                    Text("不分卷").tag(UInt64(0))
-                    Text("64 MiB").tag(UInt64(64 * 1024 * 1024))
-                    Text("256 MiB").tag(UInt64(256 * 1024 * 1024))
-                    Text("1 GiB").tag(UInt64(1024 * 1024 * 1024))
-                    Text("4 GiB").tag(UInt64(4 * 1024 * 1024 * 1024))
-                }
-                .onChange(of: volumeSizeBytes) { _, _ in selectedPresetID = CompressionPreset.custom.id }
             }
-            .padding(.top, 8)
         }
+
+        if caps.supportsSolid || caps.dictionaryOptions != nil || caps.supportsThreads || caps.supportsVolumes {
+            DisclosureGroup("高级选项") {
+                VStack(alignment: .leading, spacing: 12) {
+                    if caps.supportsSolid {
+                        Toggle("固实压缩", isOn: Binding(get: { solid }, set: {
+                            solid = $0; selectedPresetID = CompressionPreset.custom.id
+                        }))
+                    }
+
+                    if let sizes = caps.dictionaryOptions {
+                        Picker(dictionaryLabel, selection: $dictionarySizeBytes) {
+                            ForEach(sizes, id: \.self) { size in
+                                Text(Self.byteLabel(size)).tag(size)
+                            }
+                        }
+                        .onChange(of: dictionarySizeBytes) { _, _ in selectedPresetID = CompressionPreset.custom.id }
+                    }
+
+                    if caps.supportsThreads {
+                        Picker("线程", selection: $threadCount) {
+                            Text("自动").tag(0)
+                            Text("1").tag(1)
+                            Text("2").tag(2)
+                            Text("4").tag(4)
+                            Text("8").tag(8)
+                        }
+                        .onChange(of: threadCount) { _, _ in selectedPresetID = CompressionPreset.custom.id }
+                    }
+
+                    if caps.supportsVolumes {
+                        Picker("分卷大小", selection: $volumeSizeBytes) {
+                            Text("不分卷").tag(UInt64(0))
+                            Text("64 MiB").tag(UInt64(64 * 1024 * 1024))
+                            Text("256 MiB").tag(UInt64(256 * 1024 * 1024))
+                            Text("1 GiB").tag(UInt64(1024 * 1024 * 1024))
+                            Text("4 GiB").tag(UInt64(4 * 1024 * 1024 * 1024))
+                        }
+                        .onChange(of: volumeSizeBytes) { _, _ in selectedPresetID = CompressionPreset.custom.id }
+                    }
+                }
+                .padding(.top, 8)
+            }
+        }
+    }
+
+    /// bzip2 的 -md 是块大小，其余是字典大小。
+    private var dictionaryLabel: String {
+        format == .bzip2 ? "块大小" : "字典大小"
+    }
+
+    private static func byteLabel(_ bytes: UInt64) -> String {
+        if bytes >= 1024 * 1024 { return "\(bytes / (1024 * 1024)) MiB" }
+        return "\(bytes / 1024) KiB"
     }
 
     private var encryptionSection: some View {
@@ -326,11 +349,17 @@ struct NewArchiveSheet: View {
 
     private func apply(_ preset: CompressionPreset) {
         selectedPresetID = preset.id
-        compressionLevel = preset.compressionLevel
-        solid = preset.solid
-        dictionarySizeBytes = preset.dictionarySizeBytes == 0 ? 16 * 1024 * 1024 : preset.dictionarySizeBytes
-        threadCount = preset.threadCount
-        volumeSizeBytes = preset.volumeSizeBytes
+        guard let caps else { return }
+        if let range = caps.levelRange {
+            compressionLevel = min(range.upperBound, max(range.lowerBound, preset.compressionLevel))
+        }
+        solid = caps.supportsSolid ? preset.solid : false
+        if let sizes = caps.dictionaryOptions {
+            let preferred = preset.dictionarySizeBytes == 0 ? 16 * 1024 * 1024 : preset.dictionarySizeBytes
+            dictionarySizeBytes = sizes.contains(preferred) ? preferred : sizes[sizes.count / 2]
+        }
+        threadCount = caps.supportsThreads ? preset.threadCount : 0
+        volumeSizeBytes = caps.supportsVolumes ? preset.volumeSizeBytes : 0
     }
 
     private func inspectInputs() {
@@ -362,16 +391,18 @@ struct NewArchiveSheet: View {
 
     private func create() {
         guard let outputURL = FileDialogs.chooseOutput(defaultName: outputName, fileExtension: format.fileExtension) else { return }
+        guard let caps else { return }
         isCreating = true
         errorMessage = nil
+        // 按能力表裁剪：界面隐藏的项不写入选项，避免历史默认值（如 16 MiB 字典）落到 bzip2。
         let options = ArchiveCreationOptions(
-            compressionLevel: compressionLevel,
-            password: usePassword ? password : nil,
-            encryptHeaders: encryptHeaders,
-            solid: solid,
-            dictionarySizeBytes: dictionarySizeBytes,
-            threadCount: threadCount,
-            volumeSizeBytes: volumeSizeBytes,
+            compressionLevel: caps.levelRange.map { min($0.upperBound, max($0.lowerBound, compressionLevel)) } ?? 0,
+            password: caps.supportsPassword && usePassword ? password : nil,
+            encryptHeaders: caps.supportsHeaderEncryption && encryptHeaders,
+            solid: caps.supportsSolid && solid,
+            dictionarySizeBytes: caps.dictionaryOptions?.contains(dictionarySizeBytes) == true ? dictionarySizeBytes : 0,
+            threadCount: caps.supportsThreads ? threadCount : 0,
+            volumeSizeBytes: caps.supportsVolumes ? volumeSizeBytes : 0,
             filters: filterRuleSet,
             testAfterCreation: testAfterCreation
         )
