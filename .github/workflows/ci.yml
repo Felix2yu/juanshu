@@ -75,6 +75,8 @@ jobs:
 
       - name: 编译 App（Release, ad-hoc 自用）
         run: |
+          # self-hosted runner 上的 SwiftPM 中间产物缓存会让模块解析失败，先清理。
+          rm -rf Packages/*/build .build
           # 不覆盖 CONFIGURATION_BUILD_DIR：SwiftPM 包的 modulemap 依赖默认构建布局。
           xcodebuild \
             -project Juanshu.xcodeproj \

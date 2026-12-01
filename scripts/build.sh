@@ -15,6 +15,8 @@ if ! xcodebuild -version >/dev/null 2>&1; then
 fi
 
 echo "==> 构建 卷舒 ($CONFIGURATION, ad-hoc 签名)"
+# 清理可能过期的 SwiftPM 中间产物，避免模块解析失败。
+rm -rf "$ROOT"/Packages/*/build
 # 不覆盖 CONFIGURATION_BUILD_DIR：SwiftPM 包的 modulemap 依赖默认构建布局。
 xcodebuild \
   -project "$ROOT/Juanshu.xcodeproj" \
