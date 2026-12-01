@@ -250,7 +250,7 @@ struct SevenZipEngineTests {
         try "b".write(to: second, atomically: true, encoding: .utf8)
         let engine = SevenZipEngine(executableURL: sevenZipExecutableURL())
 
-        await #expect(throws: ArchiveError.singleStreamRequiresSingleFile("Gzip")) {
+        do {
             try await engine.createArchive(
                 format: .gzip,
                 inputURLs: [first, second],
@@ -259,8 +259,12 @@ struct SevenZipEngineTests {
                 password: nil,
                 encryptHeaders: false
             )
+            #expect(Bool(false), "多文件创建单流格式应当失败")
+        } catch let error as ArchiveError {
+            #expect(error == .singleStreamRequiresSingleFile("Gzip"))
         }
-        await #expect(throws: ArchiveError.unsupportedOperation) {
+
+        do {
             try await engine.createArchive(
                 format: .xz,
                 inputURLs: [first],
@@ -269,6 +273,12 @@ struct SevenZipEngineTests {
                 password: "should-be-rejected",
                 encryptHeaders: false
             )
+            #expect(Bool(false), "单流格式带密码应当失败")
+        } catch let error as ArchiveError {
+            guard case .unsupportedOperation = error else {
+                #expect(Bool(false), "应抛 unsupportedOperation，实际为 \(error)")
+                return
+            }
         }
     }
 
