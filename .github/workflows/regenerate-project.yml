@@ -11,12 +11,22 @@ permissions:
 jobs:
   regenerate:
     name: xcodegen generate
-    runs-on: macos-latest
+    runs-on: xcode-27
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - name: 安装 XcodeGen
-        run: brew install xcodegen
+      - name: Use the newest installed Xcode
+        run: |
+          xcode=$(find /Applications -maxdepth 1 -name 'Xcode*.app' -print | sort -V | tail -1)
+          sudo xcode-select -s "$xcode/Contents/Developer"
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          xcodebuild -version
+
+      - name: 确认 XcodeGen 可用
+        run: |
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+          xcodegen --version
 
       - name: 生成工程
         run: xcodegen generate --project Juanshu.xcodeproj

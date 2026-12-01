@@ -4,7 +4,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIGURATION="${CONFIGURATION:-Release}"
-DERIVED_DATA="${DERIVED_DATA:-$ROOT/.build/xcode}"
+BUILD_DIR="${BUILD_DIR:-$ROOT/.build/xcode/$CONFIGURATION}"
 
 if ! command -v xcodebuild >/dev/null 2>&1; then
   echo "错误：未找到 xcodebuild，请安装完整 Xcode。" >&2
@@ -20,13 +20,13 @@ xcodebuild \
   -project "$ROOT/Juanshu.xcodeproj" \
   -target Juanshu \
   -configuration "$CONFIGURATION" \
-  -derivedDataPath "$DERIVED_DATA" \
+  CONFIGURATION_BUILD_DIR="$BUILD_DIR" \
   CODE_SIGN_STYLE=Manual \
   CODE_SIGN_IDENTITY=- \
   ONLY_ACTIVE_ARCH=NO \
   build
 
-APP="$DERIVED_DATA/Build/Products/$CONFIGURATION/Juanshu.app"
+APP="$BUILD_DIR/Juanshu.app"
 if [ ! -d "$APP" ]; then
   echo "错误：构建完成但未找到产物：$APP" >&2
   exit 1
