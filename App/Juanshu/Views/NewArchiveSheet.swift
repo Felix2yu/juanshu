@@ -349,7 +349,7 @@ struct NewArchiveSheet: View {
 
     private func apply(_ preset: CompressionPreset) {
         selectedPresetID = preset.id
-        guard let caps else { return }
+        guard let caps = capabilities else { return }
         if let range = caps.levelRange {
             compressionLevel = min(range.upperBound, max(range.lowerBound, preset.compressionLevel))
         }
@@ -391,7 +391,7 @@ struct NewArchiveSheet: View {
 
     private func create() {
         guard let outputURL = FileDialogs.chooseOutput(defaultName: outputName, fileExtension: format.fileExtension) else { return }
-        guard let caps else { return }
+        guard let caps = capabilities else { return }
         isCreating = true
         errorMessage = nil
         // 按能力表裁剪：界面隐藏的项不写入选项，避免历史默认值（如 16 MiB 字典）落到 bzip2。
