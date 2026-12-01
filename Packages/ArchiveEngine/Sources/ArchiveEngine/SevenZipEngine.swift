@@ -155,7 +155,10 @@ public actor SevenZipEngine: ArchiveEngine {
         let temporaryURL = outputDirectory.appendingPathComponent(".\(outputURL.lastPathComponent).juanshu-\(UUID().uuidString).tmp")
         defer { try? fileManager.removeItem(at: temporaryURL) }
 
-        var arguments = ["a", "-t\(Self.sevenZipType(format))", "-mx=\(options.compressionLevel)", "-y", "-bsp1", "-bso1"]
+        var arguments = ["a", "-t\(Self.sevenZipType(format))", "-y", "-bsp1", "-bso1"]
+        if format != .tar {
+            arguments.append("-mx=\(options.compressionLevel)")
+        }
         if let password = options.password, !password.isEmpty {
             arguments.append("-p\(password)")
             if format == .zip {

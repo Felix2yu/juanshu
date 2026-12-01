@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		18172CA498872335AAC45885 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAD67B028C1C5BDC5D57AD51 /* AppModel.swift */; };
 		2963ED2FD616963D747DE67A /* FinderSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C0B7ABE3F14D2C19DE8C6A2 /* FinderSync.swift */; };
+		2CA49256CDA429A689F762AA /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = DA127650290BB206CA8B9C89 /* Assets.xcassets */; };
 		389E3B7008B4B00FB7767977 /* QuickLookExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 79B150A3EA4FEC0373B8DC3B /* QuickLookExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		4046EA492CBBBDB780309BD0 /* ArchiveEngine in Frameworks */ = {isa = PBXBuildFile; productRef = DA1DA810231F71D79C54E4C1 /* ArchiveEngine */; };
 		43F2F858075FC32932866EDD /* 7-Zip.txt in Resources */ = {isa = PBXBuildFile; fileRef = 5E6A0F5BBBCFC41E8BC62698 /* 7-Zip.txt */; };
@@ -31,6 +32,7 @@
 		B06B7611DE1877D930614784 /* JuanshuAutomationSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7227B990395B64D04EB137B0 /* JuanshuAutomationSupport.swift */; };
 		B18A24FD30DA21CFC6A84858 /* JuanshuAutomationSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7227B990395B64D04EB137B0 /* JuanshuAutomationSupport.swift */; };
 		BC54645537BED0FEBD6D2C8C /* FinderExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = D26814556775B74F0617AB21 /* FinderExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		C19ABFE9CAACB455D4933BCC /* ArchiveDefaultHandlerService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57735AFF83303844D02CD78B /* ArchiveDefaultHandlerService.swift */; };
 		CC6125895F06CF268FDA4EE7 /* PreviewViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B476B0C00122AD8C5E9934B0 /* PreviewViewController.swift */; };
 		DFB3E07F0F20CD1DA8353540 /* 7zz in Resources */ = {isa = PBXBuildFile; fileRef = A67DE83937966F40B3F1CC07 /* 7zz */; };
 		E8CFCB9916878FD09D8A3B69 /* ArchiveEngine in Frameworks */ = {isa = PBXBuildFile; productRef = 6DCD4549DC6542B90C340BC1 /* ArchiveEngine */; };
@@ -94,6 +96,7 @@
 		4EF03C9C907E6C54AFC69F1A /* AppSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettings.swift; sourceTree = "<group>"; };
 		513E284ABBC5B6ECAB8AAC17 /* ArchivePreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchivePreview.swift; sourceTree = "<group>"; };
 		51DDFEF284D05096BFA567D7 /* ArchivePreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchivePreview.swift; sourceTree = "<group>"; };
+		57735AFF83303844D02CD78B /* ArchiveDefaultHandlerService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveDefaultHandlerService.swift; sourceTree = "<group>"; };
 		5E6A0F5BBBCFC41E8BC62698 /* 7-Zip.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "7-Zip.txt"; sourceTree = "<group>"; };
 		61CF6C263A0D92CBC05185CF /* NewArchiveSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NewArchiveSheet.swift; sourceTree = "<group>"; };
 		6EA8C0AA41A73CE48A3F089C /* FinderExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = FinderExtension.entitlements; sourceTree = "<group>"; };
@@ -108,6 +111,7 @@
 		C6BEA5B268BCFC6EC7F49245 /* Launcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Launcher.swift; sourceTree = "<group>"; };
 		CAD67B028C1C5BDC5D57AD51 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
 		D26814556775B74F0617AB21 /* FinderExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = FinderExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		DA127650290BB206CA8B9C89 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		E01E873FFBE025ADF8B2A1F9 /* JuanshuCLI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JuanshuCLI.swift; sourceTree = "<group>"; };
 		E4C948C6B03DDABAEA355E58 /* SpotlightImporter.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = SpotlightImporter.entitlements; sourceTree = "<group>"; };
 		F72731D46D6E6C72F3B02314 /* PreviewKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = PreviewKit; path = Packages/PreviewKit; sourceTree = SOURCE_ROOT; };
@@ -142,6 +146,7 @@
 		0756B3DEC19855DF73565901 /* App */ = {
 			isa = PBXGroup;
 			children = (
+				DA127650290BB206CA8B9C89 /* Assets.xcassets */,
 				24E390BC99DB16CA138AC0AF /* FinderExtension */,
 				0A5220A7D219FA40587DEAFB /* Juanshu */,
 				780237A434875C77B46FF8DA /* QuickLookExtension */,
@@ -157,6 +162,7 @@
 				0F912462376CCFEF60FB3E7D /* AppDelegate.swift */,
 				CAD67B028C1C5BDC5D57AD51 /* AppModel.swift */,
 				4EF03C9C907E6C54AFC69F1A /* AppSettings.swift */,
+				57735AFF83303844D02CD78B /* ArchiveDefaultHandlerService.swift */,
 				9A80C11F869120FD7A48FA93 /* JuanshuApp.swift */,
 				C6BEA5B268BCFC6EC7F49245 /* Launcher.swift */,
 				7F4C22EF9F0C2469FABDA92D /* CLI */,
@@ -471,6 +477,7 @@
 				A67F8BC9C4CB3096B4159BC1 /* 7-Zip-Source.txt in Resources */,
 				43F2F858075FC32932866EDD /* 7-Zip.txt in Resources */,
 				DFB3E07F0F20CD1DA8353540 /* 7zz in Resources */,
+				2CA49256CDA429A689F762AA /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -515,6 +522,7 @@
 				A9FD9C33535545B8CDE5761F /* AppDelegate.swift in Sources */,
 				18172CA498872335AAC45885 /* AppModel.swift in Sources */,
 				A92AEBE96C16FA8C6CAF3C6D /* AppSettings.swift in Sources */,
+				C19ABFE9CAACB455D4933BCC /* ArchiveDefaultHandlerService.swift in Sources */,
 				6CF02C2FC135FE029D210E0D /* BrowserView.swift in Sources */,
 				5A27F9F99998556046D78FF2 /* ContentView.swift in Sources */,
 				ED5B7A15982201C199CCDB51 /* JuanshuApp.swift in Sources */,

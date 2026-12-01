@@ -13,11 +13,11 @@
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Juanshu</string>
+    <string>卷舒</string>
     <key>CFBundlePackageType</key>
     <string>XPC!</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>0.1.5</string>
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
@@ -30,6 +30,6 @@
         <string>$(PRODUCT_MODULE_NAME).FinderSync</string>
     </dict>
     <key>NSHumanReadableCopyright</key>
-    <string>© 2026 Juanshu. All rights reserved.</string>
+    <string>© 2026 卷舒. All rights reserved.</string>
 </dict>
 </plist>

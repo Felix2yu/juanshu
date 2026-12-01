@@ -11,13 +11,13 @@
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>$(PRODUCT_NAME)</string>
+    <string>卷舒</string>
     <key>CFBundleDisplayName</key>
     <string>卷舒</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>0.1.5</string>
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
@@ -29,7 +29,7 @@
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>NSHumanReadableCopyright</key>
-    <string>© 2026 Juanshu. All rights reserved.</string>
+    <string>© 2026 卷舒. All rights reserved.</string>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>
@@ -68,8 +68,11 @@
             <array>
                 <string>public.tar-archive</string>
                 <string>org.gnu.gnu-zip-archive</string>
+                <string>org.gnu.gnu-zip-tar-archive</string>
                 <string>public.bzip2-archive</string>
-                <string>public.xz-archive</string>
+                <string>public.tar-bzip2-archive</string>
+                <string>org.tukaani.xz-archive</string>
+                <string>org.tukaani.tar-xz-archive</string>
             </array>
         </dict>
         <dict>
@@ -81,7 +84,7 @@
             <string>Alternate</string>
             <key>LSItemContentTypeIdentifiers</key>
             <array>
-                <string>org.7-zip.7z-archive</string>
+                <string>org.7-zip.7-zip-archive</string>
             </array>
         </dict>
         <dict>
@@ -101,7 +104,7 @@
     <array>
         <dict>
             <key>UTTypeIdentifier</key>
-            <string>org.7-zip.7z-archive</string>
+            <string>org.7-zip.7-zip-archive</string>
             <key>UTTypeDescription</key>
             <string>7-Zip Archive</string>
             <key>UTTypeConformsTo</key>
