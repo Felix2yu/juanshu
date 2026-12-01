@@ -4,7 +4,6 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIGURATION="${CONFIGURATION:-Release}"
-BUILD_DIR="${BUILD_DIR:-$ROOT/.build/xcode/$CONFIGURATION}"
 
 if ! command -v xcodebuild >/dev/null 2>&1; then
   echo "错误：未找到 xcodebuild，请安装完整 Xcode。" >&2
@@ -16,19 +15,21 @@ if ! xcodebuild -version >/dev/null 2>&1; then
 fi
 
 echo "==> 构建 卷舒 ($CONFIGURATION, ad-hoc 签名)"
+# 不覆盖 CONFIGURATION_BUILD_DIR：SwiftPM 包的 modulemap 依赖默认构建布局。
 xcodebuild \
   -project "$ROOT/Juanshu.xcodeproj" \
   -target Juanshu \
   -configuration "$CONFIGURATION" \
-  CONFIGURATION_BUILD_DIR="$BUILD_DIR" \
   CODE_SIGN_STYLE=Manual \
   CODE_SIGN_IDENTITY=- \
   ONLY_ACTIVE_ARCH=NO \
   build
 
-APP="$BUILD_DIR/Juanshu.app"
-if [ ! -d "$APP" ]; then
-  echo "错误：构建完成但未找到产物：$APP" >&2
+APP=$(find "$HOME/Library/Developer/Xcode/DerivedData" \
+  -type d -path "*/Build/Products/$CONFIGURATION/Juanshu.app" \
+  -print0 2>/dev/null | xargs -0 ls -dt 2>/dev/null | head -1)
+if [ -z "$APP" ] || [ ! -d "$APP" ]; then
+  echo "错误：构建完成但未找到产物。" >&2
   exit 1
 fi
 echo "==> 产物：$APP"

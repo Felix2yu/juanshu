@@ -15,11 +15,10 @@ permissions:
   contents: read
 
 jobs:
-  # Authoritative result: does the project compile with the selected Xcode?
-  # Deliberately does not package, so a missing local packaging input can never
-  # hide a green build.
-  macos-build:
-    name: macOS build
+  # Each job gets a fresh checkout: swift test and xcodebuild must not share
+  # Packages/*/build/, or the generated CAcl.modulemap goes missing.
+  packages:
+    name: Swift 包测试
     runs-on: xcode-27
     timeout-minutes: 30
     steps:
@@ -44,6 +43,27 @@ jobs:
           key: swiftpm-${{ runner.os }}-${{ hashFiles('Package.resolved') }}
           restore-keys: swiftpm-${{ runner.os }}-
 
+      - name: 编译并测试三个 Swift 包
+        run: |
+          for package in ArchiveCore ArchiveEngine PreviewKit; do
+            echo "=== $package ==="
+            swift test --package-path "Packages/$package" || exit 1
+          done
+
+  app:
+    name: macOS App 编译
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Use the newest installed Xcode
+        run: |
+          xcode=$(find /Applications -maxdepth 1 -name 'Xcode*.app' -print | sort -V | tail -1)
+          sudo xcode-select -s "$xcode/Contents/Developer"
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          xcodebuild -version
+
       - name: 校验 plist / schema / 工程文件
         run: |
           plutil -lint App/Info.plist \
@@ -53,21 +73,13 @@ jobs:
             App/SpotlightImporter/schema.xml \
             Juanshu.xcodeproj/project.pbxproj
 
-      - name: 编译并测试三个 Swift 包
-        run: |
-          for package in ArchiveCore ArchiveEngine PreviewKit; do
-            echo "=== $package ==="
-            swift test --package-path "Packages/$package" || exit 1
-          done
-
       - name: 编译 App（Release, ad-hoc 自用）
         run: |
-          mkdir -p .build/xcode
+          # 不覆盖 CONFIGURATION_BUILD_DIR：SwiftPM 包的 modulemap 依赖默认构建布局。
           xcodebuild \
             -project Juanshu.xcodeproj \
             -target Juanshu \
             -configuration Release \
-            CONFIGURATION_BUILD_DIR="$(pwd)/.build/xcode/Release" \
             CODE_SIGN_STYLE=Manual \
             CODE_SIGN_IDENTITY=- \
             ONLY_ACTIVE_ARCH=NO \
@@ -75,8 +87,11 @@ jobs:
 
       - name: 校验产物签名与结构
         run: |
-          APP=".build/xcode/Release/Juanshu.app"
-          test -d "$APP"
+          APP=$(find "$HOME/Library/Developer/Xcode/DerivedData" \
+            -type d -path '*/Build/Products/Release/Juanshu.app' \
+            -print0 2>/dev/null | xargs -0 ls -dt 2>/dev/null | head -1)
+          test -n "$APP" || { echo "找不到 Juanshu.app 产物" >&2; exit 1; }
+          echo "APP=$APP"
           codesign --verify --deep --strict "$APP"
           test -x "$APP/Contents/MacOS/Juanshu"
           test -x "$APP/Contents/Resources/7zz"
