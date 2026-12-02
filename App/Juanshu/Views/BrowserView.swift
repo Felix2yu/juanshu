@@ -233,6 +233,9 @@ struct BrowserView: View {
                                     ArchiveIconTile(entry: entry, isSelected: selectedID == entry.id)
                                 }
                                 .buttonStyle(.plain)
+                                .contentShape(Rectangle())
+                                .onTapGesture(count: 2) { openEntry(entry) }
+                                .contextMenu { entryContextMenu(for: entry) }
                             }
                         }
                         .padding(12)
@@ -242,6 +245,9 @@ struct BrowserView: View {
                         ForEach(collectEntries) { entry in
                             ArchiveRow(entry: entry, query: query, thumbnail: selectedID == entry.id ? thumbnails.image : nil)
                                 .tag(entry.id)
+                                .contentShape(Rectangle())
+                                .onTapGesture(count: 2) { openEntry(entry) }
+                                .contextMenu { entryContextMenu(for: entry) }
                         }
                     }
                     .listStyle(.sidebar)
@@ -260,6 +266,9 @@ struct BrowserView: View {
                                 thumbnail: selectedID == item.id ? thumbnails.image : nil
                             )
                                 .tag(item.id)
+                                .contentShape(Rectangle())
+                                .onTapGesture(count: 2) { openEntry(item.entry) }
+                                .contextMenu { entryContextMenu(for: item.entry) }
                         }
                     }
                 }
@@ -271,7 +280,11 @@ struct BrowserView: View {
     private var preview: some View {
         VStack(spacing: 0) {
             if let entry = selectedEntry {
-                PreviewHeader(entry: entry)
+                PreviewHeader(
+                    entry: entry,
+                    isOpening: model.isOpeningEntry,
+                    onOpen: { model.openEntry(entry) }
+                )
                 Divider()
                 Group {
                     if entry.isDirectory {
@@ -288,9 +301,16 @@ struct BrowserView: View {
                     } else if let content = previewStore.textContent {
                         TextPreviewView(content: content)
                     } else if let url = previewStore.previewURL {
-                        QuickLookPreviewView(url: url)
+                        ZStack {
+                            QuickLookPreviewView(url: url)
+                            if model.isOpeningEntry {
+                                ProgressView("正在打开…")
+                                    .padding(12)
+                                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                            }
+                        }
                     } else {
-                        ContentUnavailableView("没有预览", systemImage: "eye.slash", description: Text("此文件类型只显示元数据，可解压后打开"))
+                        ContentUnavailableView("没有预览", systemImage: "eye.slash", description: Text("双击文件可用系统应用打开，或解压后打开"))
                     }
                 }
             } else {
@@ -331,9 +351,30 @@ struct BrowserView: View {
                         ArchiveIconTile(entry: entry, isSelected: selectedID == entry.id)
                     }
                     .buttonStyle(.plain)
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2) { openEntry(entry) }
+                    .contextMenu { entryContextMenu(for: entry) }
                 }
             }
             .padding(12)
+        }
+    }
+
+    private func openEntry(_ entry: ArchiveEntry) {
+        guard !entry.isDirectory else { return }
+        selectedID = entry.id
+        model.openEntry(entry)
+    }
+
+    @ViewBuilder
+    private func entryContextMenu(for entry: ArchiveEntry) -> some View {
+        if !entry.isDirectory {
+            Button("打开") { openEntry(entry) }
+                .disabled(model.isOpeningEntry)
+        }
+        Button("复制路径") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(entry.path, forType: .string)
         }
     }
 
@@ -407,6 +448,8 @@ struct BrowserView: View {
 
 private struct PreviewHeader: View {
     let entry: ArchiveEntry
+    let isOpening: Bool
+    let onOpen: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
@@ -418,6 +461,13 @@ private struct PreviewHeader: View {
                 Text(entry.path).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
+            if !entry.isDirectory {
+                Button(action: onOpen) {
+                    Label("打开", systemImage: "arrow.up.forward.app")
+                }
+                .disabled(isOpening)
+                .help("用系统默认应用打开（无需整包解压）")
+            }
             if entry.isEncrypted {
                 Image(systemName: "lock.fill").foregroundStyle(.orange)
             }
@@ -695,6 +745,22 @@ struct ExtractionConfirmationView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var collisionPolicy: ArchiveExtractor.CollisionPolicy = .keepBoth
     @State private var extractionOptions = ArchiveExtractionOptions.default
+    @State private var isExtractionOptionsExpanded = false
+    /// 仅键盘导航时显示焦点环；鼠标点击不留下强制蓝框。
+    @State private var isKeyboardNavigating = false
+
+    private enum Field: Hashable {
+        case options
+        case skipEmpty
+        case flatten
+        case windowsSafe
+        case collisionKeepBoth
+        case collisionReplace
+        case cancel
+        case confirm
+    }
+
+    @FocusState private var focusedField: Field?
 
     private var hasFileCollision: Bool {
         plan.layout == .singleFile && FileManager.default.fileExists(atPath: plan.targetURL.path)
@@ -721,13 +787,52 @@ struct ExtractionConfirmationView: View {
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
             }
 
-            DisclosureGroup("解压选项") {
-                VStack(alignment: .leading, spacing: 8) {
-                    Toggle("跳过空文件夹", isOn: $extractionOptions.skipEmptyDirectories)
-                    Toggle("平铺目录（保留外层目标文件夹）", isOn: $extractionOptions.flattenDirectories)
-                    Toggle("使用 Windows 安全文件名", isOn: $extractionOptions.windowsSafeNames)
+            // DisclosureGroup 焦点环与标签错位；自定义整行按钮，并用 FocusState
+            // 避免 sheet 打开时被默认聚焦、点击后焦点环卡住。
+            VStack(alignment: .leading, spacing: 0) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        isExtractionOptionsExpanded.toggle()
+                    }
+                    if !isExtractionOptionsExpanded {
+                        if focusedField == .skipEmpty
+                            || focusedField == .flatten
+                            || focusedField == .windowsSafe {
+                            focusedField = .options
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .imageScale(.small)
+                            .rotationEffect(.degrees(isExtractionOptionsExpanded ? 90 : 0))
+                        Text("解压选项")
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 2)
                 }
-                .padding(.top, 6)
+                .buttonStyle(.plain)
+                .focused($focusedField, equals: .options)
+                .accessibilityLabel("解压选项")
+                .accessibilityValue(isExtractionOptionsExpanded ? "已展开" : "已折叠")
+                .accessibilityAddTraits(.isButton)
+
+                if isExtractionOptionsExpanded {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Toggle("跳过空文件夹", isOn: $extractionOptions.skipEmptyDirectories)
+                            .focused($focusedField, equals: .skipEmpty)
+                        Toggle("平铺目录（保留外层目标文件夹）", isOn: $extractionOptions.flattenDirectories)
+                            .focused($focusedField, equals: .flatten)
+                        Toggle("使用 Windows 安全文件名", isOn: $extractionOptions.windowsSafeNames)
+                            .focused($focusedField, equals: .windowsSafe)
+                    }
+                    .padding(.top, 6)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
             }
 
             if hasFileCollision {
@@ -739,6 +844,7 @@ struct ExtractionConfirmationView: View {
                         Text("替换（原文件移到废纸篓）").tag(ArchiveExtractor.CollisionPolicy.replace)
                     }
                     .pickerStyle(.radioGroup)
+                    .focused($focusedField, equals: .collisionKeepBoth)
                 }
             } else if FileManager.default.fileExists(atPath: plan.targetURL.path) {
                 Label("目标已存在，将自动使用“名称 2”等新名称，不覆盖现有内容。", systemImage: "info.circle")
@@ -749,14 +855,90 @@ struct ExtractionConfirmationView: View {
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }
+                    .focused($focusedField, equals: .cancel)
                 Button("解压") {
                     dismiss()
                     model.extract(collisionPolicy: collisionPolicy, options: extractionOptions)
                 }
                 .keyboardShortcut(.defaultAction)
+                .focused($focusedField, equals: .confirm)
             }
         }
         .padding(24)
         .frame(width: 520)
+        // 焦点环仅在键盘导航（Tab 等）时绘制；鼠标点击不强制显示、不残留。
+        .focusEffectDisabled(!isKeyboardNavigating)
+        .onAppear {
+            focusedField = nil
+            isKeyboardNavigating = false
+        }
+        .background(DialogInputModeReader(isKeyboardNavigating: $isKeyboardNavigating))
+    }
+}
+
+/// 监听本地按键/鼠标：键盘导航时显示焦点环，鼠标点击后关闭。
+private struct DialogInputModeReader: NSViewRepresentable {
+    @Binding var isKeyboardNavigating: Bool
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { event in
+            switch event.type {
+            case .keyDown:
+                // Tab / 方向键 / Shift+Tab 视为键盘导航
+                if event.keyCode == 48 // Tab
+                    || event.keyCode == 123 || event.keyCode == 124
+                    || event.keyCode == 125 || event.keyCode == 126 {
+                    if !context.coordinator.parentIsKeyboardNavigating {
+                        DispatchQueue.main.async {
+                            context.coordinator.setKeyboard(true)
+                        }
+                    }
+                }
+            case .leftMouseDown, .rightMouseDown:
+                if context.coordinator.parentIsKeyboardNavigating {
+                    DispatchQueue.main.async {
+                        context.coordinator.setKeyboard(false)
+                    }
+                }
+            default:
+                break
+            }
+            return event
+        }
+        context.coordinator.monitor = monitor
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.parentIsKeyboardNavigating = isKeyboardNavigating
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        if let monitor = coordinator.monitor {
+            NSEvent.removeMonitor(monitor)
+            coordinator.monitor = nil
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(isKeyboardNavigating: $isKeyboardNavigating)
+    }
+
+    final class Coordinator {
+        let binding: Binding<Bool>
+        var monitor: Any?
+        var parentIsKeyboardNavigating: Bool
+
+        init(isKeyboardNavigating: Binding<Bool>) {
+            self.binding = isKeyboardNavigating
+            self.parentIsKeyboardNavigating = isKeyboardNavigating.wrappedValue
+        }
+
+        func setKeyboard(_ value: Bool) {
+            guard parentIsKeyboardNavigating != value else { return }
+            parentIsKeyboardNavigating = value
+            binding.wrappedValue = value
+        }
     }
 }

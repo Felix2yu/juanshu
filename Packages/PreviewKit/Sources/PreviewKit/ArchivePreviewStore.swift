@@ -3,6 +3,16 @@ import QuickLookUI
 import ArchiveCore
 import ArchiveEngine
 
+/// App 即将退出时置位：QuickLook 在视图 deactivated 时收到非 nil previewItem 会 abort()。
+public enum PreviewLifecycle {
+    // 仅在主线程退出路径写入；读路径也在主线程 UI 更新中。
+    nonisolated(unsafe) public private(set) static var isPreparingForTermination = false
+
+    public static func prepareForTermination() {
+        isPreparingForTermination = true
+    }
+}
+
 @MainActor
 public final class ArchivePreviewStore: ObservableObject {
     @Published public private(set) var previewURL: URL?
@@ -138,7 +148,33 @@ public struct QuickLookPreviewView: NSViewRepresentable {
     }
 
     public func updateNSView(_ nsView: QLPreviewView, context: Context) {
+        // 退出/关窗时 SwiftUI 仍会 flush updateNSView；此时 QLPreviewView 已 deactivated，
+        // 赋非 nil previewItem 会触发 [QL] assert 并 abort()。nil 始终安全。
+        if PreviewLifecycle.isPreparingForTermination || nsView.window == nil {
+            if nsView.previewItem != nil {
+                nsView.previewItem = nil
+            }
+            context.coordinator.appliedURL = nil
+            return
+        }
+        guard context.coordinator.appliedURL != url else { return }
+        context.coordinator.appliedURL = url
         nsView.previewItem = PreviewItem(url: url)
+    }
+
+    public func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    public static func dismantleNSView(_ nsView: QLPreviewView, coordinator: Coordinator) {
+        if nsView.previewItem != nil {
+            nsView.previewItem = nil
+        }
+        coordinator.appliedURL = nil
+    }
+
+    public final class Coordinator {
+        var appliedURL: URL?
     }
 }
 

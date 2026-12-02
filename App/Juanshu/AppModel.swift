@@ -92,6 +92,12 @@ public final class AppModel: ObservableObject {
     private var queuedOperations: [QueuedOperation] = []
     private var activeOperationID: UUID?
     private var previewRequest: PreviewRequest?
+    private var openEntryRequest: PreviewRequest?
+    private var openEntryTask: Task<Void, Never>?
+    private var openEntryGeneration = UUID()
+    private var openedEntryURLs: [String: URL] = [:]
+    private var openedDirectories: Set<URL> = []
+    @Published public private(set) var isOpeningEntry = false
     private var openGeneration = UUID()
     private let recentKey = "JuanshuRecentArchives"
     private let finderGuideKey = "JuanshuFinderGuideShown"
@@ -120,6 +126,10 @@ public final class AppModel: ObservableObject {
     public func open(_ url: URL) {
         ArchiveExtractor.cleanupStaging(in: url.deletingLastPathComponent())
         openTask?.cancel()
+        openEntryTask?.cancel()
+        openEntryGeneration = UUID()
+        openEntryRequest = nil
+        isOpeningEntry = false
         openGeneration = UUID()
         let generation = openGeneration
         previewRequest = nil
@@ -138,6 +148,10 @@ public final class AppModel: ObservableObject {
     public func close() {
         openTask?.cancel()
         cancelAllOperations()
+        openEntryTask?.cancel()
+        openEntryGeneration = UUID()
+        openEntryRequest = nil
+        isOpeningEntry = false
         openGeneration = UUID()
         openTask = nil
         pendingArchiveURL = nil
@@ -149,6 +163,7 @@ public final class AppModel: ObservableObject {
         sessionPassword = nil
         previewRequest = nil
         previewStore.cleanup()
+        cleanupOpenedFiles()
     }
 
     /// 退出前调用：先取消所有操作，再真正等待每个子进程的 Task 收尾，
@@ -156,6 +171,8 @@ public final class AppModel: ObservableObject {
     public func shutdown() async {
         let currentOpenTask = openTask
         currentOpenTask?.cancel()
+        openEntryTask?.cancel()
+        openEntryGeneration = UUID()
         let tasks = cancelAllOperations()
         for task in tasks { await task.value }
         if let currentOpenTask { await currentOpenTask.value }
@@ -442,6 +459,104 @@ public final class AppModel: ObservableObject {
     public func clearPreview() {
         previewRequest = nil
         previewStore.cleanup()
+    }
+
+    /// 双击/菜单：把归档内单个文件释放到会话临时目录后用系统默认应用打开。
+    /// 不整包解压；文件在切换预览时不会被删掉，退出时统一清理。
+    public func openEntry(_ entry: ArchiveEntry) {
+        guard let snapshot, !entry.isDirectory else { return }
+        let request = PreviewRequest(archiveURL: snapshot.url, entryID: entry.id)
+        guard openEntryRequest != request else { return }
+        openEntryTask?.cancel()
+        openEntryGeneration = UUID()
+        openEntryRequest = request
+
+        let generation = openEntryGeneration
+        openEntryTask = Task { [weak self] in
+            guard let self else { return }
+            await self.performOpenEntry(entry, snapshot: snapshot, generation: generation)
+        }
+    }
+
+    private func performOpenEntry(
+        _ entry: ArchiveEntry,
+        snapshot: ArchiveSnapshot,
+        generation: UUID
+    ) async {
+        isOpeningEntry = true
+        defer {
+            if openEntryGeneration == generation {
+                isOpeningEntry = false
+                openEntryRequest = nil
+            }
+        }
+
+        do {
+            let url = try await materializeEntry(entry, snapshot: snapshot)
+            guard openEntryGeneration == generation, !Task.isCancelled else { return }
+            guard NSWorkspace.shared.open(url) else {
+                throw ArchiveError.unsupportedOperation("系统无法打开 \(entry.name)")
+            }
+            lastSuccessMessage = "已打开 \(entry.name)"
+        } catch is CancellationError {
+            return
+        } catch {
+            guard openEntryGeneration == generation else { return }
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func materializeEntry(_ entry: ArchiveEntry, snapshot: ArchiveSnapshot) async throws -> URL {
+        let maximumSize: UInt64 = 1024 * 1024 * 1024
+        guard entry.size <= maximumSize else {
+            throw ArchiveError.unsupportedOperation("文件超过 1 GiB 打开限制，请解压后打开")
+        }
+
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Juanshu", isDirectory: true)
+            .appendingPathComponent("Opened", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        // 同一 entry 复用已释放文件，避免重复解压。
+        let key = Self.openedKey(archiveURL: snapshot.url, entry: entry)
+        if let existing = openedEntryURLs[key], FileManager.default.fileExists(atPath: existing.path) {
+            return existing
+        }
+
+        let directory = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let destination = directory.appendingPathComponent(entry.name)
+        do {
+            try await engine.extractEntry(
+                entry,
+                from: snapshot.url,
+                password: snapshot.isEncrypted ? sessionPassword : nil,
+                to: destination,
+                maximumSize: maximumSize
+            )
+            guard FileManager.default.fileExists(atPath: destination.path) else {
+                throw ArchiveError.fileNotFound
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
+
+        openedEntryURLs[key] = destination
+        openedDirectories.insert(directory)
+        return destination
+    }
+
+    private static func openedKey(archiveURL: URL, entry: ArchiveEntry) -> String {
+        "\(archiveURL.path)|\(entry.path)"
+    }
+
+    private func cleanupOpenedFiles() {
+        for directory in openedDirectories {
+            try? FileManager.default.removeItem(at: directory)
+        }
+        openedDirectories.removeAll()
+        openedEntryURLs.removeAll()
     }
 
     private var sessionPassword: String?

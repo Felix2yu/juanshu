@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import PreviewKit
 import SwiftUI
 
 @MainActor
@@ -86,6 +87,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        PreviewLifecycle.prepareForTermination()
+        model?.clearPreview()
         guard let model, model.hasActiveOperations else { return true }
         // 有操作在跑时先取消并等待子进程收尾，再退出。
         Task { @MainActor in
@@ -96,8 +99,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        PreviewLifecycle.prepareForTermination()
+        model?.clearPreview()
         guard let model, model.hasActiveOperations else { return .terminateNow }
-        // 系统发起的退出（⌘Q /  logout）同样要等子进程结束。
+        // 系统发起的退出（⌘Q / logout）同样要等子进程结束。
         Task { @MainActor in
             await model.shutdown()
             NSApp.reply(toApplicationShouldTerminate: true)
@@ -106,6 +111,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        PreviewLifecycle.prepareForTermination()
         model?.close()
     }
 }
