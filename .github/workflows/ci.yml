@@ -1,5 +1,9 @@
 name: build
 
+env:
+  # 固定版本：不同 XcodeGen 版本生成的文件顺序不同，会让工程一致性检查失败。
+  XCODEGEN_VERSION: "2.49.0"
+
 on:
   push:
     branches: [main]
@@ -66,7 +70,12 @@ jobs:
 
       - name: 从 project.yml 生成工程（含 scheme）
         run: |
-          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+          if ! command -v xcodegen >/dev/null 2>&1 || [ "$(xcodegen --version 2>/dev/null | awk '{print $2}')" != "$XCODEGEN_VERSION" ]; then
+            curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip" -o "$RUNNER_TEMP/xcodegen.zip"
+            unzip -q -o "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+            export PATH="$RUNNER_TEMP/xcodegen/bin:$PATH"
+          fi
+          xcodegen --version
           xcodegen generate
           test -f Juanshu.xcodeproj/xcshareddata/xcschemes/Juanshu.xcscheme
 
@@ -128,13 +137,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: 确认 XcodeGen 可用
-        run: |
-          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
-          xcodegen --version
-
       - name: 生成工程并检查一致性
         run: |
+          if ! command -v xcodegen >/dev/null 2>&1 || [ "$(xcodegen --version 2>/dev/null | awk '{print $2}')" != "$XCODEGEN_VERSION" ]; then
+            curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip" -o "$RUNNER_TEMP/xcodegen.zip"
+            unzip -q -o "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+            export PATH="$RUNNER_TEMP/xcodegen/bin:$PATH"
+          fi
+          xcodegen --version
           xcodegen generate
           if ! git diff --quiet -- Juanshu.xcodeproj; then
             echo "::error::Juanshu.xcodeproj 与 project.yml 不一致，请触发「重新生成 Xcode 工程」工作流。"

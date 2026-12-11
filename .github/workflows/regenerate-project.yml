@@ -1,5 +1,9 @@
 name: 重新生成 Xcode 工程
 
+env:
+  # 与 CI 保持一致；不同 XcodeGen 版本生成的文件顺序不同。
+  XCODEGEN_VERSION: "2.49.0"
+
 # project.yml 是工程的事实来源。本地缺少 xcodegen 时，
 # 手动触发此工作流即可重新生成并提交 Juanshu.xcodeproj。
 on:
@@ -23,13 +27,15 @@ jobs:
           echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
           xcodebuild -version
 
-      - name: 确认 XcodeGen 可用
-        run: |
-          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
-          xcodegen --version
-
       - name: 生成工程
-        run: xcodegen generate
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1 || [ "$(xcodegen --version 2>/dev/null | awk '{print $2}')" != "$XCODEGEN_VERSION" ]; then
+            curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip" -o "$RUNNER_TEMP/xcodegen.zip"
+            unzip -q -o "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+            export PATH="$RUNNER_TEMP/xcodegen/bin:$PATH"
+          fi
+          xcodegen --version
+          xcodegen generate
 
       - name: 校验生成结果
         run: plutil -lint Juanshu.xcodeproj/project.pbxproj
