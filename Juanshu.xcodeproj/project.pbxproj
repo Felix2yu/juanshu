@@ -107,10 +107,10 @@
 		713D595EDF43DE56AA78C87C /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		7227B990395B64D04EB137B0 /* JuanshuAutomationSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JuanshuAutomationSupport.swift; sourceTree = "<group>"; };
 		79B150A3EA4FEC0373B8DC3B /* QuickLookExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = QuickLookExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		8D3C2872A7814C145D462EF4 /* 卷舒.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "卷舒.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		8FADE1ADCC1A48850743DE34 /* ArchiveCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = ArchiveCore; path = Packages/ArchiveCore; sourceTree = SOURCE_ROOT; };
 		9A80C11F869120FD7A48FA93 /* JuanshuApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JuanshuApp.swift; sourceTree = "<group>"; };
 		A67DE83937966F40B3F1CC07 /* 7zz */ = {isa = PBXFileReference; path = 7zz; sourceTree = "<group>"; };
-		B34A6F93B89C84D0533A380F /* Juanshu.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Juanshu.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B476B0C00122AD8C5E9934B0 /* PreviewViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewViewController.swift; sourceTree = "<group>"; };
 		C6BEA5B268BCFC6EC7F49245 /* Launcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Launcher.swift; sourceTree = "<group>"; };
 		CAD67B028C1C5BDC5D57AD51 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
@@ -263,8 +263,8 @@
 		A364A278E3251A237997D179 /* Products */ = {
 			isa = PBXGroup;
 			children = (
+				8D3C2872A7814C145D462EF4 /* 卷舒.app */,
 				D26814556775B74F0617AB21 /* FinderExtension.appex */,
-				B34A6F93B89C84D0533A380F /* Juanshu.app */,
 				4EC0BF19FE08B28D9652B8F2 /* JuanshuCLI */,
 				79B150A3EA4FEC0373B8DC3B /* QuickLookExtension.appex */,
 				38B416401EF5EC98361946E4 /* SpotlightImporter.bundle */,
@@ -355,7 +355,7 @@
 				576A510B7B83CE9CF9B2419F /* PreviewKit */,
 			);
 			productName = Juanshu;
-			productReference = B34A6F93B89C84D0533A380F /* Juanshu.app */;
+			productReference = 8D3C2872A7814C145D462EF4 /* 卷舒.app */;
 			productType = "com.apple.product-type.application";
 		};
 		3BC9A430B66844823ADD996D /* JuanshuCLI */ = {
@@ -669,6 +669,8 @@
 					"@executable_path/../Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.juanshu.Juanshu;
+				PRODUCT_MODULE_NAME = Juanshu;
+				PRODUCT_NAME = "卷舒";
 				SDKROOT = macosx;
 			};
 			name = Release;
@@ -794,6 +796,8 @@
 					"@executable_path/../Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.juanshu.Juanshu;
+				PRODUCT_MODULE_NAME = Juanshu;
+				PRODUCT_NAME = "卷舒";
 				SDKROOT = macosx;
 			};
 			name = Debug;

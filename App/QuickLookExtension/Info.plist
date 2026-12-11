@@ -43,7 +43,7 @@
             <false/>
         </dict>
         <key>NSExtensionPointIdentifier</key>
-        <string>com.apple.quicklook.extension</string>
+        <string>com.apple.quicklook.preview</string>
         <key>NSExtensionPrincipalClass</key>
         <string>$(PRODUCT_MODULE_NAME).PreviewViewController</string>
     </dict>

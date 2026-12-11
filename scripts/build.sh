@@ -33,7 +33,7 @@ xcodebuild \
   ONLY_ACTIVE_ARCH=NO \
   build
 
-APP="$DERIVED_DATA/Build/Products/$CONFIGURATION/Juanshu.app"
+APP="$DERIVED_DATA/Build/Products/$CONFIGURATION/卷舒.app"
 if [ ! -d "$APP" ]; then
   echo "错误：构建完成但未找到产物：$APP" >&2
   exit 1

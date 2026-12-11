@@ -24,6 +24,7 @@ targets:
   Juanshu:
     type: application
     platform: macOS
+    productName: 卷舒
     sources:
       - path: App/Juanshu
         excludes:
@@ -43,6 +44,8 @@ targets:
       - target: FinderExtension
         embed: true
     settings:
+      PRODUCT_NAME: 卷舒
+      PRODUCT_MODULE_NAME: Juanshu
       ENABLE_HARDENED_RUNTIME: YES
       COMBINE_HIDPI_IMAGES: YES
       ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

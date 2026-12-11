@@ -8,7 +8,19 @@ macOS 本地归档工具：浏览归档内容、整包解压、新建压缩包�
 ./scripts/build.sh
 ```
 
-脚本产出 ad-hoc 签名的 `Juanshu.app`，设置 `CONFIGURATION=Debug` 可构建调试版。需要完整 Xcode（仅 Command Line Tools 不足以构建 App）。
+脚本产出 ad-hoc 签名的 `卷舒.app`，设置 `CONFIGURATION=Debug` 可构建调试版。需要完整 Xcode（仅 Command Line Tools 不足以构建 App）。
+
+## 安装（仅自用）
+
+```bash
+./scripts/install.sh
+```
+
+脚本会构建、用本机 Apple Development 证书重签、安装到 `/Applications`，并注册、启用 Finder / Quick Look 扩展。Finder 扩展只接受有效开发者签名，纯 ad-hoc 签名不会被系统注册，所以安装时需要走这个脚本。
+
+- `DESTINATION=~/Applications ./scripts/install.sh`：安装到用户目录；
+- `CONFIGURATION=Debug ./scripts/install.sh`：安装调试版；
+- `CODESIGN_IDENTITY="Apple Development: ..." ./scripts/install.sh`：指定签名证书。
 
 ## CI
 
@@ -19,7 +31,7 @@ GitHub Actions 在 macOS runner 上完成本机做不到的验证：
 
 ## 分发边界
 
-当前产物为 **ad-hoc 签名，没有 Developer ID，也没有公证**：
+`scripts/build.sh` 的构建产物为 **ad-hoc 签名**；`scripts/install.sh` 只是用本机开发证书重签后自用。两者都**没有 Developer ID，也没有公证**：
 
 - 只能自己使用；拷给别人会被 Gatekeeper 拦截，需要对方手动放行；
 - 不支持通过浏览器下载分发；

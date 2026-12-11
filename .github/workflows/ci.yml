@@ -96,21 +96,21 @@ jobs:
 
       - name: 校验产物签名与结构
         run: |
-          APP=".build/derived/Build/Products/Release/Juanshu.app"
-          test -d "$APP" || { echo "找不到 Juanshu.app 产物" >&2; exit 1; }
+          APP=".build/derived/Build/Products/Release/卷舒.app"
+          test -d "$APP" || { echo "找不到 卷舒.app 产物" >&2; exit 1; }
           echo "APP=$APP"
           codesign --verify --deep --strict "$APP"
-          test -x "$APP/Contents/MacOS/Juanshu"
+          test -x "$APP/Contents/MacOS/卷舒"
           test -x "$APP/Contents/Resources/7zz"
           test -d "$APP/Contents/Library/Spotlight/JuanshuSpotlightImporter.mdimporter"
           test -f "$APP/Contents/Library/Spotlight/JuanshuSpotlightImporter.mdimporter/Contents/Resources/schema.xml"
 
       - name: 打包 App
         run: |
-          APP=".build/derived/Build/Products/Release/Juanshu.app"
+          APP=".build/derived/Build/Products/Release/卷舒.app"
           ditto -c -k --sequesterRsrc --keepParent \
             "$APP" \
-            ".build/derived/Juanshu-${GITHUB_SHA::7}.zip"
+            ".build/derived/卷舒-${GITHUB_SHA::7}.zip"
 
       - name: 上传 App
         uses: actions/upload-artifact@v7
