@@ -36,6 +36,7 @@ jobs:
           fi
           xcodegen --version
           xcodegen generate
+          python3 scripts/normalize-project.py Juanshu.xcodeproj/project.pbxproj
 
       - name: 校验生成结果
         run: plutil -lint Juanshu.xcodeproj/project.pbxproj

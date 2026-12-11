@@ -77,6 +77,7 @@ jobs:
           fi
           xcodegen --version
           xcodegen generate
+          python3 scripts/normalize-project.py Juanshu.xcodeproj/project.pbxproj
           test -f Juanshu.xcodeproj/xcshareddata/xcschemes/Juanshu.xcscheme
 
       - name: 校验 plist / schema / 工程文件
@@ -146,6 +147,7 @@ jobs:
           fi
           xcodegen --version
           xcodegen generate
+          python3 scripts/normalize-project.py Juanshu.xcodeproj/project.pbxproj
           if ! git diff --quiet -- Juanshu.xcodeproj; then
             echo "::error::Juanshu.xcodeproj 与 project.yml 不一致，请触发「重新生成 Xcode 工程」工作流。"
             git diff -- Juanshu.xcodeproj | head -200

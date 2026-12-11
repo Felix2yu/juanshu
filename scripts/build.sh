@@ -6,7 +6,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIGURATION="${CONFIGURATION:-Release}"
 DERIVED_DATA="$ROOT/.build/derived"
 
-for tool in xcodebuild xcodegen; do
+for tool in xcodebuild xcodegen python3; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     echo "错误：未找到 $tool，请安装完整 Xcode 与 XcodeGen。" >&2
     exit 1
@@ -19,6 +19,8 @@ fi
 
 echo "==> 从 project.yml 生成工程"
 (cd "$ROOT" && xcodegen generate)
+# XcodeGen 的 Products 组顺序取决于运行环境，规范化后 CI 不会出现无意义 diff。
+"$ROOT/scripts/normalize-project.py" "$ROOT/Juanshu.xcodeproj/project.pbxproj"
 
 echo "==> 构建 卷舒 ($CONFIGURATION, ad-hoc 签名)"
 # 清理可能过期的 SwiftPM 中间产物；用 scheme 让 Xcode 正确解析本地包依赖。

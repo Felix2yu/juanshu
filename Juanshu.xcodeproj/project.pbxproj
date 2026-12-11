@@ -263,11 +263,11 @@
 		A364A278E3251A237997D179 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				8D3C2872A7814C145D462EF4 /* 卷舒.app */,
-				D26814556775B74F0617AB21 /* FinderExtension.appex */,
+				38B416401EF5EC98361946E4 /* SpotlightImporter.bundle */,
 				4EC0BF19FE08B28D9652B8F2 /* JuanshuCLI */,
 				79B150A3EA4FEC0373B8DC3B /* QuickLookExtension.appex */,
-				38B416401EF5EC98361946E4 /* SpotlightImporter.bundle */,
+				8D3C2872A7814C145D462EF4 /* 卷舒.app */,
+				D26814556775B74F0617AB21 /* FinderExtension.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
