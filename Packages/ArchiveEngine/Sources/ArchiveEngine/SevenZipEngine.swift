@@ -24,6 +24,13 @@ public actor SevenZipEngine: ArchiveEngine {
     }
 
     public func listArchive(at url: URL, password: String?) async throws -> [ArchiveEntry] {
+        // 复合 tar 必须先物化出内层 tar，否则 7zz 只会列出中间的 .tar 文件。
+        if ArchiveFormat.isCompoundTar(at: url) {
+            let payloadURL = try await materializeCompoundTar(at: url)
+            defer { try? FileManager.default.removeItem(at: payloadURL.deletingLastPathComponent()) }
+            return try await listArchive(at: payloadURL, password: password)
+        }
+
         let arguments = ["l", "-slt", "-ba", "-sccUTF-8", "--", url.path]
         let result = try await processRunner.run(
             executableURL: executableURL,
@@ -50,6 +57,13 @@ public actor SevenZipEngine: ArchiveEngine {
     }
 
     public func extractEntry(_ entry: ArchiveEntry, from archiveURL: URL, password: String?, to destinationURL: URL, maximumSize: UInt64) async throws {
+        // 复合 tar 中真正要预览的条目位于内层 tar，先展开外层再取文件。
+        if ArchiveFormat.isCompoundTar(at: archiveURL) {
+            let payloadURL = try await materializeCompoundTar(at: archiveURL)
+            defer { try? FileManager.default.removeItem(at: payloadURL.deletingLastPathComponent()) }
+            return try await extractEntry(entry, from: payloadURL, password: password, to: destinationURL, maximumSize: maximumSize)
+        }
+
         try FileManager.default.createDirectory(at: destinationURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let writer = try PreviewFileWriter(destinationURL: destinationURL, maximumSize: maximumSize)
         // 单流格式只有一个流，传条目名会让 gzip 的 -so 输出为空。
@@ -79,6 +93,20 @@ public actor SevenZipEngine: ArchiveEngine {
         options: ArchiveExtractionOptions,
         onProgress: ArchiveProgressHandler?
     ) async throws {
+        // 复合 tar 先解外层压缩流，再让内层 tar 直接解到目标目录，避免留下中间的 .tar。
+        if ArchiveFormat.isCompoundTar(at: archiveURL) {
+            let payloadURL = try await materializeCompoundTar(at: archiveURL)
+            defer { try? FileManager.default.removeItem(at: payloadURL.deletingLastPathComponent()) }
+            try await extractAll(
+                from: payloadURL,
+                password: password,
+                to: destinationURL,
+                options: options,
+                onProgress: onProgress
+            )
+            return
+        }
+
         try FileManager.default.createDirectory(at: destinationURL, withIntermediateDirectories: true)
         let estimator = ArchiveProgressEstimator()
         let parser = SevenZipProgressParser()
@@ -98,6 +126,37 @@ public actor SevenZipEngine: ArchiveEngine {
         guard result.exitCode == 0 else { throw Self.mapFailure(result) }
         try ArchivePathValidator.validateExtractedTree(at: destinationURL)
         onProgress?(estimator.finish())
+    }
+
+    /// 把复合 tar（.tar.gz/.tgz 等）的外层压缩流解到临时 tar 文件。
+    /// 7zz 的 `x` 对这类归档只解一层，后续用返回的内层 tar 继续列表或解压。
+    /// 调用方负责删除返回文件所在的父目录。
+    private func materializeCompoundTar(at archiveURL: URL) async throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Juanshu-Compound-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let tarURL = directory.appendingPathComponent("payload.tar")
+        do {
+            // 用 -so 把解压流直接写入自有文件名，避免信任压缩头里的路径。
+            let writer = try PreviewFileWriter(
+                destinationURL: tarURL,
+                maximumSize: SecurityLimits.default.maximumUncompressedSize
+            )
+            let result = try await processRunner.run(
+                executableURL: executableURL,
+                arguments: ["x", "-so", "-spd", "--", archiveURL.path],
+                standardInput: nil,
+                captureStandardOutput: false,
+                onStandardOutput: { writer.append($0) }
+            )
+            try writer.finish()
+            try Task.checkCancellation()
+            guard result.exitCode == 0 else { throw Self.mapFailure(result) }
+            return tarURL
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
     }
 
     public func createArchive(

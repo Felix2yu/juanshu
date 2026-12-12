@@ -88,6 +88,18 @@ struct ExtractionPlannerTests {
         #expect(plan.targetURL.lastPathComponent == "Mixed")
     }
 
+    @Test(arguments: ["Photos.zip", "Photos.tar", "Photos.tar.gz", "Photos.tgz", "Photos.tar.bz2", "Photos.tbz2", "Photos.tar.xz", "Photos.txz", "Photos.tar.zst", "Photos.tzst"])
+    func wrapperNameStripsCompoundExtensions(name: String) throws {
+        let archive = URL(fileURLWithPath: "/tmp/\(name)")
+        let entries = [
+            ArchiveEntry(path: "a.jpg", isDirectory: false, size: 1),
+            ArchiveEntry(path: "b.jpg", isDirectory: false, size: 1)
+        ]
+        let plan = try ExtractionPlanner.plan(archiveURL: archive, entries: entries)
+        #expect(plan.layout == .wrappedDirectory)
+        #expect(plan.targetURL.lastPathComponent == "Photos")
+    }
+
     @Test func singleDirectoryIsPreserved() throws {
         let archive = URL(fileURLWithPath: "/tmp/Project.zip")
         let entries = [

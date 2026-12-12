@@ -97,7 +97,7 @@ public enum ExtractionPlanner {
     private static func archiveBaseName(for url: URL) -> String {
         let name = url.lastPathComponent
         let lower = name.lowercased()
-        for compound in [".tar.gz", ".tar.bz2", ".tar.xz"] where lower.hasSuffix(compound) {
+        if let compound = ArchiveFormat.compoundTarSuffixes.first(where: { lower.hasSuffix($0) }) {
             return String(name.dropLast(compound.count))
         }
         return url.deletingPathExtension().lastPathComponent

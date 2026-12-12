@@ -61,6 +61,47 @@ struct SevenZipEngineTests {
         _ = try runCommand("/usr/bin/tar", arguments: ["-tf", archive.path])
     }
 
+    @Test(arguments: ["tar.gz", "tgz"])
+    func compoundTarIsExpandedInOnePass(_ ext: String) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let source = directory.appendingPathComponent("source", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try "compound".write(to: source.appendingPathComponent("note.txt"), atomically: true, encoding: .utf8)
+
+        let archive = directory.appendingPathComponent("sample.\(ext)")
+        _ = try runCommand("/usr/bin/tar", arguments: ["-czf", archive.path, "-C", source.path, "note.txt"])
+
+        let engine = SevenZipEngine(executableURL: sevenZipExecutableURL())
+        let entries = try await engine.listArchive(at: archive, password: nil)
+        // 浏览时应直接看到内层文件，而不是中间产物 sample.tar；BSD tar 的 ._ 元数据不参与断言。
+        let visibleEntries = entries.filter { !$0.isMetadata }
+        #expect(visibleEntries.map(\.path) == ["note.txt"])
+
+        let output = directory.appendingPathComponent("output", isDirectory: true)
+        try await engine.extractAll(from: archive, password: nil, to: output)
+        #expect(!FileManager.default.fileExists(atPath: output.appendingPathComponent("sample.tar").path))
+        #expect(try String(contentsOf: output.appendingPathComponent("note.txt"), encoding: .utf8) == "compound")
+
+        let entry = try #require(visibleEntries.first)
+        let preview = directory.appendingPathComponent("preview.txt")
+        try await engine.extractEntry(entry, from: archive, password: nil, to: preview, maximumSize: 1024)
+        #expect(try String(contentsOf: preview, encoding: .utf8) == "compound")
+
+        let extractionDirectory = directory.appendingPathComponent("planned", isDirectory: true)
+        try FileManager.default.createDirectory(at: extractionDirectory, withIntermediateDirectories: true)
+        let result = try await ArchiveExtractor(engine: engine).extract(
+            archiveURL: archive,
+            entries: entries,
+            password: nil,
+            destinationDirectory: extractionDirectory
+        )
+        #expect(result.finalURL.lastPathComponent == "note.txt")
+        #expect(try String(contentsOf: result.finalURL, encoding: .utf8) == "compound")
+    }
+
     @Test func zipAESRequiresCorrectPassword() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

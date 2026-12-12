@@ -127,10 +127,22 @@ public enum ArchiveFormat: String, Codable, Sendable, CaseIterable, Identifiable
         }
     }
 
+    /// 复合 tar 后缀：外层是压缩流，内层是 tar（如 .tar.gz、.tgz）。
+    /// 7zz 处理这类文件时只解外层，应用需要再展开一层，浏览与解压才能一次到位。
+    public static let compoundTarSuffixes = [
+        ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz", ".tar.zst", ".tzst"
+    ]
+
+    /// 是否为复合 tar 归档（扩展名判定，与 `detect` 保持一致）。
+    public static func isCompoundTar(at url: URL) -> Bool {
+        let path = url.path.lowercased()
+        return compoundTarSuffixes.contains { path.hasSuffix($0) }
+    }
+
     public static func detect(from url: URL) -> ArchiveFormat? {
         let path = url.path.lowercased()
         // 复合 tar 优先：本质是 tar 归档，按 tar 展示，解压链路相同。
-        if [".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz", ".tar.zst", ".tzst"].contains(where: path.hasSuffix) {
+        if compoundTarSuffixes.contains(where: { path.hasSuffix($0) }) {
             return .tar
         }
         for format in allCases {
