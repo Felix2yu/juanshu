@@ -1,0 +1,32 @@
+# Felix2yu 组织统一依赖更新配置 —— 模板来自 Felix2yu/.github/preset/dependabot.yml
+#
+# 本仓库没有 Go / npm / Docker 依赖，只保留 github-actions 段：
+#   - Swift 包全部是本地 path 依赖，没有可更新的远程版本；
+#   - 7zz 是直接提交进仓库的二进制，由 .github/workflows/check-7zz.yml 跟进。
+# 设计理由与合并策略见 Felix2yu/.github/docs/dependabot.md
+
+version: 2
+updates:
+  # ── GitHub Actions ──────────────────────────────────────────────────
+  # 注：远程 reusable workflow 引用 Dependabot 认不出来，得手动 version bump；
+  # 这里管的是 ci.yml 里散落的 actions/checkout、actions/cache 等第三方 action 的版本。
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "friday"
+      time: "00:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore"
+    labels:
+      - "dependencies"
+    # patch / minor 合成一个 PR，major 单独一组；与组织模板一致。
+    groups:
+      actions-minor-patch:
+        patterns: ["*"]
+        update-types: ["patch", "minor"]
+      actions-major:
+        patterns: ["*"]
+        update-types: ["major"]

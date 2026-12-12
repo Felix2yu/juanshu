@@ -1,0 +1,98 @@
+name: 检查 7zz 更新
+
+# 7zz 是直接提交进仓库的二进制，Dependabot 无法追踪。
+# 定期对比本地版本与 7-zip.org 最新版本，发现新版本时自动合成
+# macOS arm64 + x86_64 通用二进制并创建 PR。
+on:
+  schedule:
+    # 每周一 03:17 UTC，避开整点高峰。
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: check-7zz
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  check:
+    name: 检查 7-Zip 新版本
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 比较本地与最新版本
+        id: version
+        run: |
+          set -euo pipefail
+          # 7zz 把 banner 写到 stderr，且首行是空行；直接按版本行匹配。
+          local_version=$(./App/Resources/Tools/7zz 2>&1 | sed -nE 's/^7-Zip \(z\) ([0-9]+\.[0-9]+).*/\1/p' | head -1)
+          curl -fsSL https://www.7-zip.org/download.html -o "$RUNNER_TEMP/7zip-download.html"
+          latest_version=$(grep -m1 -oE 'Download 7-Zip [0-9]+\.[0-9]+' "$RUNNER_TEMP/7zip-download.html" | awk '{print $3}' || true)
+          if [ -z "$local_version" ] || [ -z "$latest_version" ]; then
+            echo "::error::无法解析 7zz 版本（本地='$local_version'，最新='$latest_version'）"
+            exit 1
+          fi
+          echo "本地 7zz：$local_version"
+          echo "最新 7zz：$latest_version"
+          echo "local=$local_version" >> "$GITHUB_OUTPUT"
+          echo "latest=$latest_version" >> "$GITHUB_OUTPUT"
+          if [ "$local_version" = "$latest_version" ]; then
+            echo "update=false" >> "$GITHUB_OUTPUT"
+            echo "7zz 已是最新版本 **$local_version**。" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "update=true" >> "$GITHUB_OUTPUT"
+            echo "发现 7zz 新版本：**$local_version** → **$latest_version**。" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: 下载并合成通用 7zz
+        if: steps.version.outputs.update == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.latest }}
+        run: |
+          set -euo pipefail
+          workdir=$(mktemp -d)
+          trap 'rm -rf "$workdir"' EXIT
+
+          # 26.06 -> 2606，与上游文件名 7z2606-mac.tar.xz 对应。
+          tag="${VERSION/./}"
+          base="https://github.com/ip7z/7zip/releases/download/${VERSION}"
+          curl -fsSL "${base}/7z${tag}-mac.tar.xz" -o "$workdir/arm.tar.xz"
+          curl -fsSL "${base}/7z${tag}-mac-x64.tar.xz" -o "$workdir/x64.tar.xz"
+          mkdir -p "$workdir/arm" "$workdir/x64"
+          tar -xJf "$workdir/arm.tar.xz" -C "$workdir/arm" 7zz
+          tar -xJf "$workdir/x64.tar.xz" -C "$workdir/x64" 7zz
+
+          lipo -create "$workdir/arm/7zz" "$workdir/x64/7zz" -output "$workdir/7zz"
+          chmod 755 "$workdir/7zz"
+          mv "$workdir/7zz" App/Resources/Tools/7zz
+
+          installed=$(./App/Resources/Tools/7zz 2>&1 | sed -nE 's/^7-Zip \(z\) ([0-9]+\.[0-9]+).*/\1/p' | head -1)
+          echo "合成后的版本：$installed"
+          test "$installed" = "$VERSION"
+          lipo -info App/Resources/Tools/7zz
+          lipo -info App/Resources/Tools/7zz | grep -q arm64
+          lipo -info App/Resources/Tools/7zz | grep -q x86_64
+
+      - name: 创建或更新 PR
+        if: steps.version.outputs.update == 'true'
+        uses: peter-evans/create-pull-request@v8
+        with:
+          branch: chore/7zz-${{ steps.version.outputs.latest }}
+          base: main
+          add-paths: App/Resources/Tools/7zz
+          delete-branch: true
+          title: "chore: 更新 7zz 到 ${{ steps.version.outputs.latest }}"
+          commit-message: "chore: 更新 7zz 到 ${{ steps.version.outputs.latest }}"
+          body: |
+            自动检测到 7-Zip 新版本：`${{ steps.version.outputs.local }}` → `${{ steps.version.outputs.latest }}`。
+
+            - 上游发布：https://github.com/ip7z/7zip/releases/tag/${{ steps.version.outputs.latest }}
+            - 已下载 macOS arm64 与 x86_64 两个包，并用 `lipo` 合成为 universal 二进制。
+            - 合并前请确认 CI 通过（工作流可能需要手动重跑），并抽查解压、浏览、新建归档是否正常。
+
+            > 由 `.github/workflows/check-7zz.yml` 自动创建。
