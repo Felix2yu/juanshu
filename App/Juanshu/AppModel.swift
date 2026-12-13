@@ -217,12 +217,12 @@ public final class AppModel: ObservableObject {
         isLoading = false
     }
 
-    public func makeExtractionPlan() throws -> ExtractionPlan? {
+    public func makeExtractionPlan(destinationDirectory: URL? = nil) throws -> ExtractionPlan? {
         guard let snapshot else { return nil }
         return try ExtractionPlanner.plan(
             archiveURL: snapshot.url,
             entries: snapshot.entries,
-            destinationDirectory: settings.destination(for: snapshot.url)
+            destinationDirectory: destinationDirectory ?? settings.destination(for: snapshot.url)
         )
     }
 
@@ -233,13 +233,14 @@ public final class AppModel: ObservableObject {
 
     public func extract(
         collisionPolicy: ArchiveExtractor.CollisionPolicy = .keepBoth,
-        options: ArchiveExtractionOptions = .default
+        options: ArchiveExtractionOptions = .default,
+        destinationDirectory: URL? = nil
     ) {
         guard let snapshot, !isExtracting else { return }
         let archiveURL = snapshot.url
         let entries = snapshot.entries
         let password = snapshot.isEncrypted ? sessionPassword : nil
-        let destination = settings.destination(for: archiveURL)
+        let destination = destinationDirectory ?? settings.destination(for: archiveURL)
         errorMessage = nil
         extractionResult = nil
         enqueueOperation(kind: .extract, title: archiveURL.lastPathComponent) { [weak self] progress in
@@ -654,12 +655,19 @@ public enum FileDialogs {
         return panel.runModal() == .OK ? panel.urls : []
     }
 
-    public static func chooseDestinationDirectory() -> URL? {
+    public static func chooseDestinationDirectory(
+        title: String = "选择默认输出文件夹",
+        startingAt directory: URL? = nil
+    ) -> URL? {
         let panel = NSOpenPanel()
-        panel.title = "选择默认输出文件夹"
+        panel.title = title
+        panel.prompt = "选择"
+        panel.message = title
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
+        panel.directoryURL = directory
         return panel.runModal() == .OK ? panel.url : nil
     }
 

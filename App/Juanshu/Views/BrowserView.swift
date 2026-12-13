@@ -15,6 +15,8 @@ struct BrowserView: View {
     @State private var isCollectMode = false
     @State private var showSlideshow = false
     @State private var extractionPlan: ExtractionPlan?
+    /// 状态栏用的预览计划；与 sheet 触发源分开，避免一算计划就弹框。
+    @State private var plannedExtraction: ExtractionPlan?
     @State private var showChecksum = false
     @State private var cachedNodes: [ArchiveNode] = []
     @State private var cachedCollectEntries: [ArchiveEntry] = []
@@ -135,24 +137,44 @@ struct BrowserView: View {
                 Label("新建", systemImage: "plus")
             }
             Spacer()
-            Toggle("平铺文件", systemImage: "square.stack.3d.up", isOn: $isCollectMode)
-                .toggleStyle(.button)
-                .help("平铺显示全部文件")
+            Button {
+                isCollectMode.toggle()
+            } label: {
+                // SF Symbol 的光学尺寸不统一，square.stack.3d.up 会把按钮顶高 2pt；
+                // 固定 16pt 画布，保证与其他工具按钮同高、图标视觉重量一致。
+                HStack(spacing: 5) {
+                    Image(systemName: "square.stack.3d.up")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 16, height: 16)
+                    Text("平铺文件")
+                }
+                .foregroundStyle(isCollectMode ? Color.accentColor : Color.primary)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityAddTraits(isCollectMode ? .isSelected : [])
+            .help("平铺显示全部文件")
             Picker("视图", selection: $viewMode) {
                 Image(systemName: "list.bullet").tag(BrowserViewMode.list)
                 Image(systemName: "square.grid.2x2").tag(BrowserViewMode.icons)
             }
             .pickerStyle(.segmented)
-            .frame(width: 80)
+            // 工具栏里给分段控件留的宽度不够放下“视图”二字，会挤成竖排；直接隐藏文字标签。
+            .labelsHidden()
+            // 固定按内容宽度渲染，避免外层 frame 预留空白把两侧间距撑成两倍。
+            .fixedSize()
+            .help("切换列表 / 图标视图")
+            .accessibilityLabel("视图")
             Button { showSlideshow = true } label: {
-                Image(systemName: "play.rectangle")
+                Label("幻灯片", systemImage: "play.rectangle")
             }
+            .buttonStyle(.bordered)
             .disabled(imageEntries.isEmpty)
             .accessibilityLabel("图片幻灯片")
             Text(snapshot.format.displayName)
                 .font(.caption.weight(.semibold))
                 .padding(.horizontal, 8)
-                .padding(.vertical, 4)
+                .frame(height: 24)
                 .background(.quaternary, in: Capsule())
             if snapshot.isEncrypted {
                 Label("已加密", systemImage: "lock.fill")
@@ -302,7 +324,16 @@ struct BrowserView: View {
                         TextPreviewView(content: content)
                     } else if let url = previewStore.previewURL {
                         ZStack {
-                            QuickLookPreviewView(url: url)
+                            let ext = url.pathExtension.lowercased()
+                            if Self.rasterImageExtensions.contains(ext) {
+                                ImagePreviewView(url: url)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            } else if ext == "pdf" {
+                                PDFPreviewView(url: url)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            } else {
+                                QuickLookPreviewView(url: url)
+                            }
                             if model.isOpeningEntry {
                                 ProgressView("正在打开…")
                                     .padding(12)
@@ -400,7 +431,7 @@ struct BrowserView: View {
                 Text("已解压到 \(result.finalURL.path)")
                     .lineLimit(1)
                 Button("在 Finder 中显示") { model.reveal(result.finalURL) }
-            } else if let plan = extractionPlan {
+            } else if let plan = plannedExtraction {
                 Image(systemName: "arrow.down.right.arrow.up.left")
                 Text(plan.summary)
             } else {
@@ -429,18 +460,21 @@ struct BrowserView: View {
 
     private func presentExtractionPlan() {
         do {
-            extractionPlan = try model.makeExtractionPlan()
+            let plan = try model.makeExtractionPlan()
+            plannedExtraction = plan
+            extractionPlan = plan
         } catch {
             model.errorMessage = error.localizedDescription
         }
     }
 
     /// 计划只随归档内容/输出设置变化重算，不随进度回调每帧重算。
+    /// 只更新状态栏摘要，不触发解压确认框。
     private func refreshExtractionPlan() {
         do {
-            extractionPlan = try model.makeExtractionPlan()
+            plannedExtraction = try model.makeExtractionPlan()
         } catch {
-            extractionPlan = nil
+            plannedExtraction = nil
             model.errorMessage = error.localizedDescription
         }
     }
@@ -674,6 +708,9 @@ private extension BrowserView {
     static let imageExtensions: Set<String> = [
         "jpg", "jpeg", "png", "gif", "heic", "heif", "webp", "tiff", "tif", "bmp", "pdf"
     ]
+
+    /// 位图走 NSImageView 等比预览；PDF 保留 QuickLook 以支持翻页。
+    static let rasterImageExtensions: Set<String> = imageExtensions.subtracting(["pdf"])
 }
 
 private struct ArchiveNode: Identifiable {
@@ -746,11 +783,14 @@ struct ExtractionConfirmationView: View {
     @State private var collisionPolicy: ArchiveExtractor.CollisionPolicy = .keepBoth
     @State private var extractionOptions = ArchiveExtractionOptions.default
     @State private var isExtractionOptionsExpanded = false
+    /// 用户在本对话框内临时指定的解压位置；为空时沿用设置里的默认位置。
+    @State private var destinationOverride: URL?
     /// 仅键盘导航时显示焦点环；鼠标点击不留下强制蓝框。
     @State private var isKeyboardNavigating = false
 
     private enum Field: Hashable {
         case options
+        case destination
         case skipEmpty
         case flatten
         case windowsSafe
@@ -762,8 +802,31 @@ struct ExtractionConfirmationView: View {
 
     @FocusState private var focusedField: Field?
 
+    /// 目标位置随临时选择重算，保证“将写入”路径与实际解压结果一致。
+    private var effectivePlan: ExtractionPlan {
+        guard let destinationOverride else { return plan }
+        return (try? ExtractionPlanner.plan(
+            archiveURL: plan.archiveURL,
+            entries: plan.entries,
+            destinationDirectory: destinationOverride
+        )) ?? plan
+    }
+
+    private var effectiveDestination: URL {
+        effectivePlan.destinationDirectory
+    }
+
     private var hasFileCollision: Bool {
-        plan.layout == .singleFile && FileManager.default.fileExists(atPath: plan.targetURL.path)
+        effectivePlan.layout == .singleFile && FileManager.default.fileExists(atPath: effectivePlan.targetURL.path)
+    }
+
+    private func chooseDestination() {
+        guard let url = FileDialogs.chooseDestinationDirectory(
+            title: "选择解压位置",
+            startingAt: effectiveDestination
+        ) else { return }
+        // 选回默认位置时清掉临时覆盖，避免误显示为“已修改”。
+        destinationOverride = url.standardizedFileURL == plan.destinationDirectory.standardizedFileURL ? nil : url
     }
 
     var body: some View {
@@ -771,7 +834,7 @@ struct ExtractionConfirmationView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("确认解压")
                     .font(.title2.bold())
-                Text(plan.summary)
+                Text(effectivePlan.summary)
                     .foregroundStyle(.secondary)
             }
 
@@ -779,12 +842,31 @@ struct ExtractionConfirmationView: View {
                 Text("目标位置")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                Text(plan.targetURL.path)
-                    .font(.body.monospaced())
-                    .textSelection(.enabled)
-                    .padding(10)
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(effectiveDestination.path)
+                            .font(.body.monospaced())
+                            .textSelection(.enabled)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .foregroundStyle(destinationOverride == nil ? .primary : .secondary)
+                        Text("将写入 \(effectivePlan.targetURL.path)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+
+                    Button("选择…") { chooseDestination() }
+                        .focused($focusedField, equals: .destination)
+                    if destinationOverride != nil {
+                        Button("默认") { destinationOverride = nil }
+                            .help("恢复设置中的默认位置")
+                    }
+                }
+                .padding(10)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
             }
 
             // DisclosureGroup 焦点环与标签错位；自定义整行按钮，并用 FocusState
@@ -846,7 +928,7 @@ struct ExtractionConfirmationView: View {
                     .pickerStyle(.radioGroup)
                     .focused($focusedField, equals: .collisionKeepBoth)
                 }
-            } else if FileManager.default.fileExists(atPath: plan.targetURL.path) {
+            } else if FileManager.default.fileExists(atPath: effectivePlan.targetURL.path) {
                 Label("目标已存在，将自动使用“名称 2”等新名称，不覆盖现有内容。", systemImage: "info.circle")
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -857,8 +939,13 @@ struct ExtractionConfirmationView: View {
                 Button("取消") { dismiss() }
                     .focused($focusedField, equals: .cancel)
                 Button("解压") {
+                    let destination = destinationOverride
                     dismiss()
-                    model.extract(collisionPolicy: collisionPolicy, options: extractionOptions)
+                    model.extract(
+                        collisionPolicy: collisionPolicy,
+                        options: extractionOptions,
+                        destinationDirectory: destination
+                    )
                 }
                 .keyboardShortcut(.defaultAction)
                 .focused($focusedField, equals: .confirm)
