@@ -44,5 +44,6 @@ GitHub Actions 在 macOS runner 上完成本机做不到的验证：
 ## 已知限制
 
 - 支持打开 ZIP/TAR/7z/RAR 及常见 gzip/bzip2/xz 组合，但只能创建 ZIP/TAR/7z；
+- 归档内的相对符号链接会按链接保留（适合 .app / framework 结构），绝对路径或越出归档根的链接会被拒绝；链接条目不能单独打开或预览，需整包解压后使用；
 - 解压为整包操作，暂不支持选中单个条目解压；
 - Spotlight 索引与 Quick Look 预览依赖随包 7zz 和可索引的元数据 schema。

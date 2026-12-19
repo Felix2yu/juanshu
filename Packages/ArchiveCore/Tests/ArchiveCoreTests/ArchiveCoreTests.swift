@@ -180,13 +180,54 @@ struct ArchivePathValidatorTests {
         }
     }
 
-    @Test func extractedTreeRejectsSymbolicLinks() throws {
+    @Test func listingAllowsSymbolicLinkEntries() throws {
+        let entry = ArchiveEntry(
+            path: "App.framework/Current",
+            isDirectory: false,
+            size: 1,
+            attributes: " lrwxr-xr-x"
+        )
+        #expect(entry.isSymbolicLink)
+        try ArchivePathValidator.validate([entry])
+    }
+
+    @Test func extractedTreeAllowsRelativeSymbolicLinks() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let versions = root.appendingPathComponent("Versions/A", isDirectory: true)
+        try FileManager.default.createDirectory(at: versions, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "binary".write(to: versions.appendingPathComponent("Electron Framework"), atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(
+            atPath: root.appendingPathComponent("Current").path,
+            withDestinationPath: "Versions/A"
+        )
+        try FileManager.default.createSymbolicLink(
+            atPath: root.appendingPathComponent("Versions/Alias").path,
+            withDestinationPath: "../A/Electron Framework"
+        )
+
+        try ArchivePathValidator.validateExtractedTree(at: root)
+    }
+
+    @Test func extractedTreeRejectsAbsoluteSymbolicLinks() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent("link").path, withDestinationPath: "/etc/passwd")
 
-        #expect(throws: ArchiveError.unsupportedEntryType("link")) {
+        #expect(throws: ArchiveError.unsafeSymbolicLink("link")) {
+            try ArchivePathValidator.validateExtractedTree(at: root)
+        }
+    }
+
+    @Test func extractedTreeRejectsEscapingSymbolicLinks() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let sub = root.appendingPathComponent("sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createSymbolicLink(atPath: sub.appendingPathComponent("link").path, withDestinationPath: "../../outside")
+
+        #expect(throws: ArchiveError.unsafeSymbolicLink("link")) {
             try ArchivePathValidator.validateExtractedTree(at: root)
         }
     }

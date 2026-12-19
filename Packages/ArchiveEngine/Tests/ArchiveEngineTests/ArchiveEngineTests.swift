@@ -61,6 +61,86 @@ struct SevenZipEngineTests {
         _ = try runCommand("/usr/bin/tar", arguments: ["-tf", archive.path])
     }
 
+    @Test func zipWithRelativeSymbolicLinksRoundTrips() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = directory.appendingPathComponent("App.framework", isDirectory: true)
+        let version = root.appendingPathComponent("Versions/A", isDirectory: true)
+        try FileManager.default.createDirectory(at: version, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try "binary".write(to: version.appendingPathComponent("Electron Framework"), atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(
+            atPath: root.appendingPathComponent("Electron Framework").path,
+            withDestinationPath: "Versions/A/Electron Framework"
+        )
+        try FileManager.default.createSymbolicLink(
+            atPath: root.appendingPathComponent("Versions/Current").path,
+            withDestinationPath: "A"
+        )
+
+        let archive = directory.appendingPathComponent("sample.zip")
+        _ = try runCommand("/usr/bin/zip", arguments: ["-qry", archive.path, root.lastPathComponent], currentDirectoryURL: directory)
+        let engine = SevenZipEngine(executableURL: sevenZipExecutableURL())
+        let entries = try await engine.listArchive(at: archive, password: nil)
+        let link = try #require(entries.first { $0.path == "App.framework/Electron Framework" })
+        #expect(link.isSymbolicLink)
+
+        let result = try await ArchiveExtractor(engine: engine).extract(
+            archiveURL: archive,
+            entries: entries,
+            password: nil,
+            destinationDirectory: directory
+        )
+        let extractedLink = result.finalURL.appendingPathComponent("Electron Framework")
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: extractedLink.path) == "Versions/A/Electron Framework")
+        #expect(try String(contentsOf: result.finalURL.appendingPathComponent("Versions/A/Electron Framework"), encoding: .utf8) == "binary")
+
+        await #expect(throws: ArchiveError.self) {
+            try await engine.extractEntry(
+                link,
+                from: archive,
+                password: nil,
+                to: directory.appendingPathComponent("preview.bin"),
+                maximumSize: 1024
+            )
+        }
+    }
+
+    @Test func creatingArchivePreservesRelativeSymbolicLinks() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = directory.appendingPathComponent("App.framework", isDirectory: true)
+        let version = root.appendingPathComponent("Versions/A", isDirectory: true)
+        try FileManager.default.createDirectory(at: version, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try "binary".write(to: version.appendingPathComponent("Electron Framework"), atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(
+            atPath: root.appendingPathComponent("Electron Framework").path,
+            withDestinationPath: "Versions/A/Electron Framework"
+        )
+
+        let engine = SevenZipEngine(executableURL: sevenZipExecutableURL())
+        let archive = directory.appendingPathComponent("created.zip")
+        try await engine.createArchive(
+            format: .zip,
+            inputURLs: [root],
+            outputURL: archive,
+            compressionLevel: 5,
+            password: nil,
+            encryptHeaders: false
+        )
+        let entries = try await engine.listArchive(at: archive, password: nil)
+        #expect(entries.first { $0.path == "App.framework/Electron Framework" }?.isSymbolicLink == true)
+
+        let result = try await ArchiveExtractor(engine: engine).extract(
+            archiveURL: archive,
+            entries: entries,
+            password: nil,
+            destinationDirectory: directory
+        )
+        #expect(try FileManager.default.destinationOfSymbolicLink(
+            atPath: result.finalURL.appendingPathComponent("Electron Framework").path
+        ) == "Versions/A/Electron Framework")
+    }
+
     @Test(arguments: ["tar.gz", "tgz"])
     func compoundTarIsExpandedInOnePass(_ ext: String) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -450,7 +530,7 @@ struct ArchiveExtractorTests {
         #expect(try String(contentsOf: result.finalURL, encoding: .utf8) == "safe")
     }
 
-    @Test func extractedSymbolicLinkIsRejectedBeforeSanitization() async throws {
+    @Test func externalSymbolicLinkIsRejectedBeforeSanitization() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -458,7 +538,7 @@ struct ArchiveExtractorTests {
         try "outside".write(to: external, atomically: true, encoding: .utf8)
         let entries = [ArchiveEntry(path: "link", isDirectory: false, size: 0)]
 
-        await #expect(throws: ArchiveError.unsupportedEntryType("link")) {
+        await #expect(throws: ArchiveError.unsafeSymbolicLink("link")) {
             try await ArchiveExtractor(engine: SymlinkInjectingEngine(destinationPath: external.path)).extract(
                 archiveURL: directory.appendingPathComponent("malicious.zip"),
                 entries: entries,
@@ -614,10 +694,11 @@ private actor ACLInjectingEngine: ArchiveEngine {
     func createArchive(format: ArchiveFormat, inputURLs: [URL], outputURL: URL, compressionLevel: Int, password: String?, encryptHeaders: Bool) async throws {}
 }
 
-private func runCommand(_ executable: String, arguments: [String]) throws -> String {
+private func runCommand(_ executable: String, arguments: [String], currentDirectoryURL: URL? = nil) throws -> String {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: executable)
     process.arguments = arguments
+    process.currentDirectoryURL = currentDirectoryURL
     let output = Pipe()
     process.standardOutput = output
     try process.run()

@@ -57,6 +57,10 @@ public actor SevenZipEngine: ArchiveEngine {
     }
 
     public func extractEntry(_ entry: ArchiveEntry, from archiveURL: URL, password: String?, to destinationURL: URL, maximumSize: UInt64) async throws {
+        // 7zz 对链接条目只会输出目标字符串，单独打开没有意义；整包解压会保留链接。
+        guard !entry.isSymbolicLink else {
+            throw ArchiveError.unsupportedOperation("链接条目无法单独打开，请解压归档后使用")
+        }
         // 复合 tar 中真正要预览的条目位于内层 tar，先展开外层再取文件。
         if ArchiveFormat.isCompoundTar(at: archiveURL) {
             let payloadURL = try await materializeCompoundTar(at: archiveURL)
@@ -230,7 +234,11 @@ public actor SevenZipEngine: ArchiveEngine {
         }) {
             try Task.checkCancellation()
             let destination = payloadURL.appendingPathComponent(item.relativePath)
-            if item.isDirectory {
+            if item.isSymbolicLink {
+                guard let target = item.symbolicLinkTarget else { throw ArchiveError.corruptedArchive }
+                try fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fileManager.createSymbolicLink(atPath: destination.path, withDestinationPath: target)
+            } else if item.isDirectory {
                 try fileManager.createDirectory(at: destination, withIntermediateDirectories: true)
             } else {
                 try fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -243,6 +251,13 @@ public actor SevenZipEngine: ArchiveEngine {
 
         let capabilities = format.capabilities
         var arguments = ["a", "-t\(Self.sevenZipType(format))", "-y", "-bsp1", "-bso1"]
+        if manifest.included.contains(where: \.isSymbolicLink) {
+            // 7zz 默认把链接写成目标内容；-snl 才会按链接条目保存。
+            guard !format.isSingleStream else {
+                throw ArchiveError.unsupportedOperation("\(format.displayName) 不支持保存符号链接，请改用 ZIP、TAR 或 7z。")
+            }
+            arguments.append("-snl")
+        }
         if capabilities?.levelRange != nil {
             arguments.append("-mx=\(options.compressionLevel)")
         }

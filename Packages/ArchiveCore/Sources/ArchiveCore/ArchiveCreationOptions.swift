@@ -7,13 +7,25 @@ public struct ArchiveFileItem: Sendable, Hashable {
     public let isDirectory: Bool
     public let size: UInt64
     public let modifiedDate: Date?
+    public let isSymbolicLink: Bool
+    public let symbolicLinkTarget: String?
 
-    public init(url: URL, relativePath: String, isDirectory: Bool, size: UInt64, modifiedDate: Date?) {
+    public init(
+        url: URL,
+        relativePath: String,
+        isDirectory: Bool,
+        size: UInt64,
+        modifiedDate: Date?,
+        isSymbolicLink: Bool = false,
+        symbolicLinkTarget: String? = nil
+    ) {
         self.url = url
         self.relativePath = relativePath
         self.isDirectory = isDirectory
         self.size = size
         self.modifiedDate = modifiedDate
+        self.isSymbolicLink = isSymbolicLink
+        self.symbolicLinkTarget = symbolicLinkTarget
     }
 
     public var name: String { url.lastPathComponent }
@@ -177,15 +189,27 @@ public enum ArchiveCreationEnumerator {
                 .isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey,
                 .fileSizeKey, .contentModificationDateKey
             ])
-            guard values.isSymbolicLink != true else {
-                throw ArchiveError.unsupportedEntryType(relativePath)
+            let isSymbolicLink = values.isSymbolicLink == true
+            var linkTarget: String?
+            if isSymbolicLink {
+                // 只打包相对且不越出归档根的链接；绝对路径和向上一级逃逸的链接会拒绝整次创建。
+                let target = try FileManager.default.destinationOfSymbolicLink(atPath: url.path)
+                let parent = relativePath.split(separator: "/").dropLast().map(String.init)
+                try ArchivePathValidator.validateSymbolicLinkTarget(
+                    target,
+                    relativeToParent: parent,
+                    path: relativePath
+                )
+                linkTarget = target
             }
             let item = ArchiveFileItem(
                 url: url,
                 relativePath: relativePath,
                 isDirectory: values.isDirectory == true,
                 size: UInt64(max(0, values.fileSize ?? 0)),
-                modifiedDate: values.contentModificationDate
+                modifiedDate: values.contentModificationDate,
+                isSymbolicLink: isSymbolicLink,
+                symbolicLinkTarget: linkTarget
             )
             let isExcluded = inheritedExclusion || rules.excludes(item)
             if isExcluded {

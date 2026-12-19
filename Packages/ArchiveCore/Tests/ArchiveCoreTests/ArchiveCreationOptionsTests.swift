@@ -43,6 +43,24 @@ struct ArchiveCreationEnumeratorTests {
         #expect(manifest.excludedFileCount == 2)
     }
 
+    @Test func relativeSymlinkedInputIsIncluded() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = directory.appendingPathComponent("payload/Versions/A", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try "binary".write(to: root.appendingPathComponent("Electron Framework"), atomically: true, encoding: .utf8)
+        let link = directory.appendingPathComponent("payload/current")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "Versions/A/Electron Framework")
+
+        let manifest = try ArchiveCreationEnumerator.enumerate(
+            inputURLs: [directory.appendingPathComponent("payload")],
+            rules: .privacyDefaults
+        )
+        let item = try #require(manifest.included.first { $0.relativePath == "payload/current" })
+        #expect(item.isSymbolicLink)
+        #expect(item.symbolicLinkTarget == "Versions/A/Electron Framework")
+    }
+
     @Test func rejectingSymlinkedInputDoesNotEscape() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -52,8 +70,23 @@ struct ArchiveCreationEnumeratorTests {
         let link = directory.appendingPathComponent("link.txt")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: external)
 
-        #expect(throws: ArchiveError.unsupportedEntryType("link.txt")) {
+        #expect(throws: ArchiveError.unsafeSymbolicLink("link.txt")) {
             try ArchiveCreationEnumerator.enumerate(inputURLs: [link], rules: .privacyDefaults)
+        }
+    }
+
+    @Test func rejectingEscapingRelativeSymlinkedInput() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = directory.appendingPathComponent("payload/sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createSymbolicLink(
+            atPath: root.appendingPathComponent("link").path,
+            withDestinationPath: "../../../outside"
+        )
+
+        #expect(throws: ArchiveError.unsafeSymbolicLink("payload/sub/link")) {
+            try ArchiveCreationEnumerator.enumerate(inputURLs: [directory.appendingPathComponent("payload")], rules: .privacyDefaults)
         }
     }
 }

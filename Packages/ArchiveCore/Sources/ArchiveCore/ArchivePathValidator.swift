@@ -23,9 +23,7 @@ public enum ArchivePathValidator {
             guard !entry.path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
                 throw ArchiveError.unsafePath(entry.path)
             }
-            guard !entry.isSymbolicLink else {
-                throw ArchiveError.unsupportedEntryType(entry.path)
-            }
+            // 7zz 的 -slt 列表只给出 `lrwxr-xr-x`，不含链接目标；目标在解压后的目录树里校验。
 
             let folded = entry.path.precomposedStringWithCanonicalMapping.lowercased()
             guard foldedPaths.insert(folded).inserted else {
@@ -40,6 +38,30 @@ public enum ArchivePathValidator {
                 }
             }
         }
+    }
+
+    /// 校验链接目标：必须是相对路径，且规范化后仍落在归档根内。
+    /// `parentComponents` 是链接所在目录相对于归档根的路径分量，`path` 用于报错。
+    public static func validateSymbolicLinkTarget(
+        _ target: String,
+        relativeToParent parentComponents: [String],
+        path: String
+    ) throws {
+        guard !target.isEmpty, !target.hasPrefix("/"), !target.contains("\\"),
+              !target.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
+            throw ArchiveError.unsafeSymbolicLink(path)
+        }
+        var components = parentComponents
+        for part in target.split(separator: "/", omittingEmptySubsequences: false) {
+            if part.isEmpty || part == "." { continue }
+            if part == ".." {
+                guard !components.isEmpty else { throw ArchiveError.unsafeSymbolicLink(path) }
+                components.removeLast()
+            } else {
+                components.append(String(part))
+            }
+        }
+        guard !components.isEmpty else { throw ArchiveError.unsafeSymbolicLink(path) }
     }
 
     public static func validateExtractedTree(at root: URL, limits: SecurityLimits = .default) throws {
@@ -62,15 +84,23 @@ public enum ArchivePathValidator {
         for case let url as URL in enumerator {
             count += 1
             guard count <= limits.maximumEntryCount else { throw ArchiveError.entryLimitExceeded }
-            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .fileSizeKey])
             var info = stat()
             let fileType = url.path.withCString { path -> mode_t? in
                 guard lstat(path, &info) == 0 else { return nil }
                 return info.st_mode & S_IFMT
             }
+            if fileType == S_IFLNK {
+                // 解压过程中目标可能还没落地，用目标字符串做词法校验，避免误判未完成链接。
+                let relativePath = Self.relativePath(of: url, under: root)
+                let parent = relativePath.split(separator: "/").dropLast().map(String.init)
+                let target = try FileManager.default.destinationOfSymbolicLink(atPath: url.path)
+                try Self.validateSymbolicLinkTarget(target, relativeToParent: parent, path: url.lastPathComponent)
+                continue
+            }
             guard fileType == S_IFREG || fileType == S_IFDIR else {
                 throw ArchiveError.unsupportedEntryType(url.lastPathComponent)
             }
+            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .fileSizeKey])
             if fileType == S_IFDIR {
                 guard info.st_mode & 0o500 == 0o500 else { throw ArchiveError.corruptedArchive }
             }
@@ -82,6 +112,16 @@ public enum ArchivePathValidator {
             }
         }
         if let enumerationError { throw enumerationError }
+    }
+
+    /// 枚举器可能返回 `/private/var/...` 而传入的根是 `/var/...`，两种前缀都要能算出归档内相对路径。
+    private static func relativePath(of url: URL, under root: URL) -> String {
+        let rootParts = root.pathComponents.filter { $0 != "/" }
+        let urlParts = url.pathComponents.filter { $0 != "/" }
+        for prefix in [rootParts, ["private"] + rootParts] where urlParts.starts(with: prefix) {
+            return urlParts.dropFirst(prefix.count).joined(separator: "/")
+        }
+        return url.lastPathComponent
     }
 
     private static func adding(_ lhs: UInt64, _ rhs: UInt64, limit: UInt64) throws -> UInt64 {

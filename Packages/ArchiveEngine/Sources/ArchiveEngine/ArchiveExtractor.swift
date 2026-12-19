@@ -220,6 +220,8 @@ public struct ArchiveExtractor: Sendable {
         var directories: [URL] = []
         for case let url as URL in enumerator {
             if url.standardizedFileURL.path == root.standardizedFileURL.path { continue }
+            // 链接按文件迁移，不能跟随到目标目录，否则扁平化会把链接丢下。
+            if Self.isSymbolicLink(url) { files.append(url); continue }
             let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey])
             if values.isRegularFile == true { files.append(url) }
             if values.isDirectory == true { directories.append(url) }
@@ -243,6 +245,7 @@ public struct ArchiveExtractor: Sendable {
         ) else { throw ArchiveError.corruptedArchive }
         var directories: [URL] = []
         for case let url as URL in enumerator where url.path != root.path {
+            if Self.isSymbolicLink(url) { continue }
             directories.append(url)
         }
         for directory in directories.sorted(by: { $0.path.count > $1.path.count }) {
@@ -262,11 +265,16 @@ public struct ArchiveExtractor: Sendable {
                 destination = ExtractionPlanner.uniqueURL(for: destination)
                 try fileManager.moveItem(at: child, to: destination)
             }
+            guard !Self.isSymbolicLink(destination) else { continue }
             let values = try destination.resourceValues(forKeys: [.isDirectoryKey])
             if values.isDirectory == true {
                 try applyWindowsSafeNames(to: destination)
             }
         }
+    }
+
+    static func isSymbolicLink(_ url: URL) -> Bool {
+        (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil
     }
 
     static func windowsSafeName(_ name: String) -> String {
@@ -329,6 +337,8 @@ public struct ArchiveExtractor: Sendable {
     }
 
     private func sanitizeURL(_ url: URL) throws {
+        // chmod/chflags/xattr 默认跟随链接，会改到目标甚至对悬空链接失败；链接本身无需清理。
+        if Self.isSymbolicLink(url) { return }
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
         let isDirectory = (attributes[.type] as? FileAttributeType) == .typeDirectory
         let aclStatus = url.path.withCString { juanshu_remove_acl($0, isDirectory ? 1 : 0) }

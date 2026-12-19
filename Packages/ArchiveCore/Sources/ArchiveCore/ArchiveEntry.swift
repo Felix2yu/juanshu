@@ -274,6 +274,7 @@ public enum ArchiveError: LocalizedError, Sendable, Equatable {
     case duplicatePath(String)
     case caseInsensitiveCollision(String)
     case unsupportedEntryType(String)
+    case unsafeSymbolicLink(String)
     case entryLimitExceeded
     case sizeLimitExceeded
     case compressionRatioExceeded
@@ -306,7 +307,9 @@ public enum ArchiveError: LocalizedError, Sendable, Equatable {
         case .caseInsensitiveCollision(let path):
             "归档包含大小写冲突路径：\(path)"
         case .unsupportedEntryType(let path):
-            "首版不支持归档中的链接或特殊文件：\(path)"
+            "归档包含不支持的特殊文件：\(path)"
+        case .unsafeSymbolicLink(let path):
+            "归档包含不安全的链接：\(path)"
         case .entryLimitExceeded:
             "归档条目数量超过安全限制"
         case .sizeLimitExceeded:
