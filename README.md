@@ -41,6 +41,12 @@ GitHub Actions 在 macOS runner 上完成本机做不到的验证：
 
 归档密码只通过 stdin 送入 7zz 的交互提示，不会出现在命令行参数中，避免同机其他进程通过进程列表看到密码。
 
+## 格式与操作
+
+- 打开时先看扩展名；扩展名无法识别则读取文件头识别 ZIP/7z/RAR/gzip/bzip2/xz/zstd/TAR/ISO/CAB/AR/RPM/XAR/CPIO/CHM/WIM/Z。`.ipa`、`.jar`、`.apk`、`.docx` 等按 ZIP 签名打开；已知扩展名仍以扩展名为准。
+- ZIP/TAR/7z 支持局部修改：删除条目、重命名条目、添加或更新文件/文件夹。操作先在同目录临时副本上执行，成功后原子替换原归档；分卷归档与复合 tar 不支持局部修改。
+- 哈希支持 7zz 全部 10 种算法：CRC32、CRC64、SHA-256、SHA-1、BLAKE2sp、MD5、XXH64、SHA-384、SHA-512、SHA3-256。校验结果面板显示全部算法，CLI `hash --all` 或 `--algorithm <算法>`，快捷指令可指定算法列表；SHA-256/CRC32 仍走应用内流式计算以保留进度。
+
 ## 已知限制
 
 - 支持打开 ZIP/TAR/7z/RAR 及常见 gzip/bzip2/xz 组合，但只能创建 ZIP/TAR/7z；

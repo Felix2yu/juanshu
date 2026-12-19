@@ -253,10 +253,26 @@ enum JuanshuAutomationSupport {
         }
     }
 
-    static func checksum(at url: URL) async throws -> ArchiveChecksumResult {
+    static func checksum(at url: URL, algorithms: [ArchiveHashAlgorithm] = []) async throws -> ArchiveChecksumResult {
         try await withSecurityScopes([url]) {
             try requireFile(at: url, label: "归档")
-            return try await SevenZipEngine().checksum(at: url, onProgress: nil)
+            return try await SevenZipEngine().checksum(at: url, algorithms: algorithms, onProgress: nil)
+        }
+    }
+
+    static func mutate(
+        _ mutation: ArchiveMutation,
+        archive: URL,
+        password: String?
+    ) async throws -> ArchiveMutationResult {
+        let related: [URL]
+        if case .add(let files, _) = mutation { related = files } else { related = [] }
+        return try await withSecurityScopes([archive] + related) {
+            try requireFile(at: archive, label: "归档")
+            if case .add(let files, _) = mutation {
+                for file in files { try requireFile(at: file, label: "待添加文件") }
+            }
+            return try await SevenZipEngine().applyMutation(mutation, to: archive, password: password)
         }
     }
 
@@ -329,10 +345,24 @@ enum JuanshuAutomationSupport {
         return lines.joined(separator: "\n")
     }
 
-    static func checksumSummary(archive: URL, result: ArchiveChecksumResult, sha256: Bool, crc32: Bool) -> String {
+    static func mutationSummary(_ result: ArchiveMutationResult) -> String {
+        let files = result.entries.filter { !$0.isDirectory }.count
+        let directories = result.entries.count - files
+        return "已更新：\(result.url.path)\n条目：\(files) 个文件，\(directories) 个目录"
+    }
+
+    static func checksumSummary(
+        archive: URL,
+        result: ArchiveChecksumResult,
+        algorithms: [ArchiveHashAlgorithm] = []
+    ) -> String {
         var lines = ["文件：\(archive.path)", "大小：\(formatBytes(result.byteCount))"]
-        if sha256 { lines.append("SHA-256：\(result.sha256Display)") }
-        if crc32 { lines.append("CRC32：\(result.crc32Display)") }
+        let requested = algorithms.isEmpty ? [ArchiveHashAlgorithm.sha256, .crc32] : algorithms
+        for algorithm in ArchiveHashAlgorithm.allCases where requested.contains(algorithm) {
+            if let value = result.values[algorithm] {
+                lines.append("\(algorithm.displayName)：\(value.uppercased())")
+            }
+        }
         return lines.joined(separator: "\n")
     }
 

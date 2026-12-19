@@ -27,6 +27,8 @@ public protocol ArchiveEngine: Actor {
 
     func testArchive(at url: URL, password: String?, onProgress: ArchiveProgressHandler?) async throws
     func checksum(at url: URL, onProgress: ArchiveProgressHandler?) async throws -> ArchiveChecksumResult
+    func checksum(at url: URL, algorithms: [ArchiveHashAlgorithm], onProgress: ArchiveProgressHandler?) async throws -> ArchiveChecksumResult
+    func applyMutation(_ mutation: ArchiveMutation, to archiveURL: URL, password: String?) async throws -> ArchiveMutationResult
 }
 
 public extension ArchiveEngine {
@@ -68,5 +70,20 @@ public extension ArchiveEngine {
 
     func checksum(at url: URL, onProgress: ArchiveProgressHandler?) async throws -> ArchiveChecksumResult {
         throw ArchiveError.unsupportedOperation("此归档引擎不支持哈希计算")
+    }
+
+    func checksum(at url: URL, algorithms: [ArchiveHashAlgorithm], onProgress: ArchiveProgressHandler?) async throws -> ArchiveChecksumResult {
+        let result = try await checksum(at: url, onProgress: onProgress)
+        let requested = Set(algorithms)
+        return ArchiveChecksumResult(
+            byteCount: result.byteCount,
+            sha256: result.sha256,
+            crc32: result.crc32,
+            values: result.values.filter { requested.contains($0.key) }
+        )
+    }
+
+    func applyMutation(_ mutation: ArchiveMutation, to archiveURL: URL, password: String?) async throws -> ArchiveMutationResult {
+        throw ArchiveError.unsupportedOperation("此归档引擎不支持修改归档内容")
     }
 }

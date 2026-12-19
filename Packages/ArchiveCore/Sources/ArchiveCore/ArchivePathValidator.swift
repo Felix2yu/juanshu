@@ -64,6 +64,25 @@ public enum ArchivePathValidator {
         guard !components.isEmpty else { throw ArchiveError.unsafeSymbolicLink(path) }
     }
 
+    /// 规范化用户在删除/重命名/添加时传入的归档内路径：去掉 `./` 与重复斜杠，
+    /// 但绝不把 `..` 折叠成合法路径，避免把修改命令变成路径穿越。
+    public static func normalizedArchivePath(_ path: String) throws -> String {
+        guard !path.isEmpty, !path.hasPrefix("/"), !path.contains("\\"), !path.contains("\0"),
+              !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
+            throw ArchiveError.unsafePath(path)
+        }
+        var components: [String] = []
+        for part in path.split(separator: "/", omittingEmptySubsequences: false) {
+            if part.isEmpty || part == "." { continue }
+            guard part != ".." else { throw ArchiveError.unsafePath(path) }
+            components.append(String(part))
+        }
+        guard !components.isEmpty else { throw ArchiveError.unsafePath(path) }
+        let normalized = components.joined(separator: "/")
+        try validate([ArchiveEntry(path: normalized, isDirectory: false, size: 0)])
+        return normalized
+    }
+
     public static func validateExtractedTree(at root: URL, limits: SecurityLimits = .default) throws {
         var enumerationError: (any Error)?
         guard let enumerator = FileManager.default.enumerator(

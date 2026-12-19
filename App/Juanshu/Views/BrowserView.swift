@@ -555,19 +555,28 @@ private struct ArchiveRow: View {
     }
 }
 
+private struct ChecksumDisplay: Identifiable {
+    let id: String
+    let title: String
+    let value: String
+}
+
 struct ChecksumView: View {
     let result: ArchiveChecksumResult?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("校验结果").font(.title2.bold())
             if let result {
                 LabeledContent("文件大小") {
                     Text(ByteCountFormatter.string(fromByteCount: Int64(result.byteCount), countStyle: .file))
                 }
-                checksumRow("SHA-256", result.sha256Display)
-                checksumRow("CRC32", result.crc32Display)
+                ForEach(result.orderedValues.map {
+                    ChecksumDisplay(id: $0.0.rawValue, title: $0.0.displayName, value: $0.1.uppercased())
+                }) { item in
+                    checksumRow(item.title, item.value)
+                }
             } else {
                 ProgressView("正在计算…")
             }
@@ -583,16 +592,21 @@ struct ChecksumView: View {
     }
 
     private func checksumRow(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            HStack {
-                Text(value).font(.body.monospaced()).textSelection(.enabled)
-                Spacer()
-                Button("复制") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(value, forType: .string)
-                }
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 68, alignment: .leading)
+            Text(value)
+                .font(.caption.monospaced())
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("复制") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(value, forType: .string)
             }
+            .buttonStyle(.borderless)
+            .font(.caption)
         }
     }
 }

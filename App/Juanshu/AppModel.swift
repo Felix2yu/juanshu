@@ -301,11 +301,11 @@ public final class AppModel: ObservableObject {
     }
 
     @discardableResult
-    public func enqueueChecksum(at url: URL) -> UUID {
+    public func enqueueChecksum(at url: URL, algorithms: [ArchiveHashAlgorithm] = []) -> UUID {
         checksumResult = nil
         return enqueueOperation(kind: .checksum, title: url.lastPathComponent) { [weak self] progress in
             guard let self else { throw CancellationError() }
-            let result = try await self.engine.checksum(at: url, onProgress: progress)
+            let result = try await self.engine.checksum(at: url, algorithms: algorithms, onProgress: progress)
             self.checksumResult = result
         }
     }
@@ -437,7 +437,7 @@ public final class AppModel: ObservableObject {
 
     public func checksumCurrentArchive() {
         guard let snapshot else { return }
-        enqueueChecksum(at: snapshot.url)
+        enqueueChecksum(at: snapshot.url, algorithms: ArchiveHashAlgorithm.allCases)
     }
 
     public func reveal(_ url: URL) {

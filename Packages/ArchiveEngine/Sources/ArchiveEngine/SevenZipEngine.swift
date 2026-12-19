@@ -361,6 +361,180 @@ public actor SevenZipEngine: ArchiveEngine {
         try await checksumService.checksum(at: url, onProgress: onProgress)
     }
 
+    public func checksum(
+        at url: URL,
+        algorithms: [ArchiveHashAlgorithm],
+        onProgress: ArchiveProgressHandler?
+    ) async throws -> ArchiveChecksumResult {
+        let requested = Set(algorithms)
+        // SHA-256/CRC32 走自带的流式计算，保留逐块进度；只有需要额外算法时才调用 7zz。
+        if requested.isEmpty || requested.isSubset(of: [.sha256, .crc32]) {
+            let base = try await checksumService.checksum(at: url, onProgress: onProgress)
+            return ArchiveChecksumResult(
+                byteCount: base.byteCount,
+                sha256: base.sha256,
+                crc32: base.crc32,
+                values: base.values.filter { requested.isEmpty || requested.contains($0.key) }
+            )
+        }
+        onProgress?(ArchiveProgress(fractionCompleted: 0))
+        let report = try await ArchiveHashService(executableURL: executableURL).hashes(at: url)
+        guard let sha256 = report.values[.sha256], let crc32 = report.values[.crc32] else {
+            throw ArchiveError.invalidListing
+        }
+        onProgress?(ArchiveProgress(fractionCompleted: 1))
+        return ArchiveChecksumResult(
+            byteCount: report.byteCount,
+            sha256: sha256.lowercased(),
+            crc32: crc32.uppercased(),
+            values: report.values.filter { requested.contains($0.key) }
+        )
+    }
+
+    public func applyMutation(
+        _ mutation: ArchiveMutation,
+        to archiveURL: URL,
+        password: String?
+    ) async throws -> ArchiveMutationResult {
+        let fileManager = FileManager.default
+        let values = try? archiveURL.resourceValues(forKeys: [.isRegularFileKey])
+        guard values?.isRegularFile == true else { throw ArchiveError.fileNotFound }
+        guard let format = ArchiveFormat.detect(from: archiveURL),
+              [ArchiveFormat.zip, .tar, .sevenZip].contains(format) else {
+            throw ArchiveError.unsupportedOperation("只有 ZIP、TAR、7z 归档支持局部修改；其他格式请解压后重新创建。")
+        }
+        let parent = archiveURL.deletingLastPathComponent()
+        guard !Self.hasExistingVolumes(for: archiveURL, in: parent) else {
+            throw ArchiveError.unsupportedOperation("分卷归档不支持局部修改")
+        }
+        let existing = try await listArchive(at: archiveURL, password: password)
+        let existingPaths = Set(existing.map { $0.path.precomposedStringWithCanonicalMapping.lowercased() })
+
+        // 所有修改都落在同目录的临时副本上，成功后再原子替换，避免中途失败损坏原归档。
+        let workingDirectory = parent.appendingPathComponent(
+            ".JuanshuMutate-\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)",
+            isDirectory: true
+        )
+        try fileManager.createDirectory(at: workingDirectory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: workingDirectory) }
+        let workingURL = workingDirectory.appendingPathComponent(archiveURL.lastPathComponent)
+        try fileManager.copyItem(at: archiveURL, to: workingURL)
+
+        switch mutation {
+        case .delete(let paths):
+            let normalized = try Self.normalizedPaths(paths)
+            for path in normalized where !existingPaths.contains(path.precomposedStringWithCanonicalMapping.lowercased()) {
+                throw ArchiveError.unsupportedOperation("归档中没有条目：\(path)")
+            }
+            try await runMutation(
+                ["d", "-y", "-bsp1", "-bso1", "-spd", "--", workingURL.path] + normalized.sorted(),
+                password: password
+            )
+        case .rename(let path, let destination):
+            let source = try ArchivePathValidator.normalizedArchivePath(path)
+            let target = try ArchivePathValidator.normalizedArchivePath(destination)
+            guard existingPaths.contains(source.precomposedStringWithCanonicalMapping.lowercased()) else {
+                throw ArchiveError.unsupportedOperation("归档中没有条目：\(source)")
+            }
+            guard !existingPaths.contains(target.precomposedStringWithCanonicalMapping.lowercased()) else {
+                throw ArchiveError.collision(target)
+            }
+            try await runMutation(
+                ["rn", "-y", "-bsp1", "-bso1", "-spd", "--", workingURL.path, source, target],
+                password: password
+            )
+        case .add(let files, let paths):
+            guard !files.isEmpty else { throw ArchiveError.fileNotFound }
+            guard paths.isEmpty || paths.count == files.count else {
+                throw ArchiveError.unsupportedOperation("添加文件时，目标路径的数量必须与输入文件一致")
+            }
+            let payloadURL = workingDirectory.appendingPathComponent("payload", isDirectory: true)
+            try fileManager.createDirectory(at: payloadURL, withIntermediateDirectories: true)
+            var staged: [String] = []
+            var seen = Set<String>()
+            var containsSymlink = false
+
+            for (index, file) in files.enumerated() {
+                let base = try ArchivePathValidator.normalizedArchivePath(paths.isEmpty ? file.lastPathComponent : paths[index])
+                let manifest = try ArchiveCreationEnumerator.enumerate(inputURLs: [file], rules: .privacyDefaults)
+                guard manifest.includedFileCount > 0 else { throw ArchiveError.allFilesFiltered }
+                let fileValues = try file.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                let isDirectoryInput = fileValues.isDirectory == true && fileValues.isSymbolicLink != true
+
+                for item in manifest.included.sorted(by: { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }) {
+                    let components = item.relativePath.split(separator: "/").map(String.init)
+                    let candidate = isDirectoryInput && components.count > 1
+                        ? ([base] + Array(components.dropFirst())).joined(separator: "/")
+                        : base
+                    let target = try ArchivePathValidator.normalizedArchivePath(candidate)
+                    let folded = target.precomposedStringWithCanonicalMapping.lowercased()
+                    guard seen.insert(folded).inserted else { throw ArchiveError.caseInsensitiveCollision(target) }
+
+                    let destination = payloadURL.appendingPathComponent(target)
+                    try fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    if item.isSymbolicLink {
+                        guard let linkTarget = item.symbolicLinkTarget else { throw ArchiveError.corruptedArchive }
+                        try ArchivePathValidator.validateSymbolicLinkTarget(
+                            linkTarget,
+                            relativeToParent: target.split(separator: "/").dropLast().map(String.init),
+                            path: target
+                        )
+                        try fileManager.createSymbolicLink(atPath: destination.path, withDestinationPath: linkTarget)
+                        containsSymlink = true
+                    } else if item.isDirectory {
+                        try fileManager.createDirectory(at: destination, withIntermediateDirectories: true)
+                    } else {
+                        try Self.copyOrClone(from: item.url, to: destination)
+                    }
+                    staged.append(target)
+                }
+            }
+
+            var arguments = ["u", "-y", "-bsp1", "-bso1", "-spd"]
+            if containsSymlink { arguments.append("-snl") }
+            arguments.append(contentsOf: ["--", workingURL.path])
+            arguments.append(contentsOf: staged.sorted())
+            try await runMutation(arguments, password: password, currentDirectoryURL: payloadURL)
+        }
+
+        try Task.checkCancellation()
+        let updated: [ArchiveEntry]
+        do { updated = try await listArchive(at: workingURL, password: password) }
+        catch ArchiveError.emptyArchive { updated = [] }
+        guard let replaced = try fileManager.replaceItemAt(
+            archiveURL, withItemAt: workingURL, backupItemName: nil, options: []
+        ) else { throw ArchiveError.corruptedArchive }
+        return ArchiveMutationResult(url: replaced, entries: updated)
+    }
+
+    private func runMutation(
+        _ arguments: [String],
+        password: String?,
+        currentDirectoryURL: URL? = nil
+    ) async throws {
+        let result = try await processRunner.run(
+            executableURL: executableURL,
+            arguments: arguments,
+            standardInput: Self.passwordInput(password),
+            captureStandardOutput: false,
+            currentDirectoryURL: currentDirectoryURL,
+            onStandardOutput: { _ in true }
+        )
+        try Task.checkCancellation()
+        guard result.exitCode == 0 else { throw Self.mapFailure(result) }
+    }
+
+    private static func normalizedPaths(_ paths: [String]) throws -> [String] {
+        guard !paths.isEmpty else { throw ArchiveError.fileNotFound }
+        var seen = Set<String>()
+        return try paths.map { path in
+            let normalized = try ArchivePathValidator.normalizedArchivePath(path)
+            let folded = normalized.precomposedStringWithCanonicalMapping.lowercased()
+            guard seen.insert(folded).inserted else { throw ArchiveError.caseInsensitiveCollision(normalized) }
+            return normalized
+        }
+    }
+
     private static func copyOrClone(from source: URL, to destination: URL) throws {
         let status = source.path.withCString { sourcePath in
             destination.path.withCString { destinationPath in

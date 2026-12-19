@@ -5,7 +5,7 @@ import ArchiveEngine
 /// No ArgumentParser dependency: call `await JuanshuCLI.main()` from a CLI target.
 public enum JuanshuCLI {
     private enum Command: String, CaseIterable {
-        case list, create, extract, test, hash, open
+        case list, create, extract, test, hash, open, delete, rename, add
 
         var usage: String {
             switch self {
@@ -21,9 +21,15 @@ public enum JuanshuCLI {
             case .test:
                 "test <归档> [--password <密码>]"
             case .hash:
-                "hash <文件> [--sha256] [--crc32]"
+                "hash <文件> [--sha256] [--crc32] [--all] [--algorithm <算法>...]"
             case .open:
                 "open <归档>"
+            case .delete:
+                "delete <归档> <条目路径...> [--password <密码>]"
+            case .rename:
+                "rename <归档> <原路径> <新路径> [--password <密码>]"
+            case .add:
+                "add <归档> <文件...> [--as <归档路径>...] [--password <密码>]"
             }
         }
 
@@ -33,8 +39,11 @@ public enum JuanshuCLI {
             case .create: "创建归档；默认启用隐私过滤，创建后自动执行完整性测试。"
             case .extract: "安全解压；默认输出到归档旁边，Windows 安全文件名默认开启。"
             case .test: "执行归档完整性测试。"
-            case .hash: "计算 SHA-256（默认）、CRC32 或两者。"
+            case .hash: "计算 SHA-256/CRC32，或用 --all 计算 7zz 支持的全部 10 种算法。"
             case .open: "通过 juanshu://open?url=<encoded> 调起卷舒主应用。"
+            case .delete: "从 ZIP/TAR/7z 归档中删除条目，先在临时副本上操作再替换原包。"
+            case .rename: "重命名归档内的单个条目；目标路径不能已存在。"
+            case .add: "向归档添加或更新文件/文件夹，也可用 --as 指定归档内路径。"
             }
         }
     }
@@ -83,7 +92,7 @@ public enum JuanshuCLI {
             }
             if arguments[0] == "help" {
                 guard arguments.count == 2, let command = Command(rawValue: arguments[1]) else {
-                    throw UsageError("用法：juanshu help [list|create|extract|test|hash|open]")
+                    throw UsageError("用法：juanshu help [list|create|extract|test|hash|open|delete|rename|add]")
                 }
                 write(commandHelp(command), to: .standardOutput)
                 return 0
@@ -120,8 +129,11 @@ public enum JuanshuCLI {
           create     创建归档
           extract    安全解压
           test       完整性测试
-          hash       SHA-256 / CRC32
+          hash       10 种哈希（默认 SHA-256，--all 全部）
           open       调起卷舒主应用
+          delete     删除归档内条目
+          rename     重命名归档内条目
+          add        添加/更新归档内条目
 
         通用选项：
           -h, --help     显示帮助
@@ -135,7 +147,11 @@ public enum JuanshuCLI {
           juanshu extract backup.7z --output ~/Unpacked --windows-safe
           juanshu test backup.7z
           juanshu hash backup.zip --sha256 --crc32
+          juanshu hash backup.zip --all
           juanshu open backup.zip
+          juanshu delete backup.zip old.txt
+          juanshu rename backup.zip old.txt new.txt
+          juanshu add backup.zip ./new.txt --as docs/new.txt
 
         7zz 查找顺序：应用 Bundle → JUANSHU_7ZZ 环境变量 → /usr/local/lib/juanshu/7zz → /usr/local/bin/7zz。
         """
@@ -168,8 +184,16 @@ public enum JuanshuCLI {
             """
         case .hash:
             text += "\n\n不指定时输出 SHA-256；--crc32 仅输出 CRC32；两者同时指定则都输出。"
+            text += "\n--all 输出 CRC32、CRC64、SHA-256、SHA-1、BLAKE2sp、MD5、XXH64、SHA-384、SHA-512、SHA3-256。"
+            text += "\n--algorithm <算法> 可重复，名称可用 SHA-256、sha256 或 BLAKE2sp 等写法。"
         case .open:
             text += "\n\n打开 juanshu://open?url=<encoded file URL>；需要主应用注册该 URL scheme。"
+        case .delete:
+            text += "\n\n条目路径必须来自 `juanshu list`；支持 `./` 与重复斜杠，拒绝 `..` 逃逸。操作在临时副本上进行，失败不会改动原归档。"
+        case .rename:
+            text += "\n\n原路径必须存在，新路径不能与已有条目（含大小写差异）冲突。"
+        case .add:
+            text += "\n\n--as <归档路径> 可重复，数量必须与输入文件一致；省略时使用文件名。文件夹会保留目录结构。"
         case .list, .test:
             text += "\n\n加密归档使用 --password <密码>。"
         }
@@ -180,8 +204,11 @@ public enum JuanshuCLI {
         let allowedValues: Set<String>
         let allowedFlags: Set<String>
         switch command {
-        case .list, .test:
+        case .list, .test, .delete, .rename:
             allowedValues = ["password"]
+            allowedFlags = ["help"]
+        case .add:
+            allowedValues = ["password", "as"]
             allowedFlags = ["help"]
         case .create:
             allowedValues = ["format", "level", "preset", "exclude", "password", "split", "output"]
@@ -190,8 +217,8 @@ public enum JuanshuCLI {
             allowedValues = ["output", "password"]
             allowedFlags = ["help", "flatten", "skip-empty", "windows-safe", "no-windows-safe"]
         case .hash:
-            allowedValues = []
-            allowedFlags = ["help", "sha256", "crc32"]
+            allowedValues = ["algorithm"]
+            allowedFlags = ["help", "sha256", "crc32", "all"]
         case .open:
             allowedValues = []
             allowedFlags = ["help"]
@@ -257,7 +284,59 @@ public enum JuanshuCLI {
         case .test: try await test(parsed)
         case .hash: try await hash(parsed)
         case .open: try open(parsed)
+        case .delete: try await delete(parsed)
+        case .rename: try await rename(parsed)
+        case .add: try await add(parsed)
         }
+    }
+
+    private static func archiveAndPaths(_ parsed: ParsedArguments, command: Command, minimumPaths: Int) throws -> (URL, [String]) {
+        guard parsed.positionals.count >= 1 + minimumPaths else {
+            throw UsageError("\(command.rawValue) 至少需要提供 \(minimumPaths) 个条目路径")
+        }
+        let url = try JuanshuAutomationSupport.existingFileURL(parsed.positionals[0], label: "归档")
+        return (url, Array(parsed.positionals.dropFirst()))
+    }
+
+    private static func delete(_ parsed: ParsedArguments) async throws {
+        let (url, paths) = try archiveAndPaths(parsed, command: .delete, minimumPaths: 1)
+        let result = try await JuanshuAutomationSupport.mutate(
+            .delete(paths: paths),
+            archive: url,
+            password: try JuanshuAutomationSupport.password(parsed.value("password"))
+        )
+        write(JuanshuAutomationSupport.mutationSummary(result), to: .standardOutput)
+    }
+
+    private static func rename(_ parsed: ParsedArguments) async throws {
+        guard parsed.positionals.count == 3 else {
+            throw UsageError("rename 需要提供归档、原路径和新路径")
+        }
+        let url = try JuanshuAutomationSupport.existingFileURL(parsed.positionals[0], label: "归档")
+        let result = try await JuanshuAutomationSupport.mutate(
+            .rename(path: parsed.positionals[1], to: parsed.positionals[2]),
+            archive: url,
+            password: try JuanshuAutomationSupport.password(parsed.value("password"))
+        )
+        write(JuanshuAutomationSupport.mutationSummary(result), to: .standardOutput)
+    }
+
+    private static func add(_ parsed: ParsedArguments) async throws {
+        guard parsed.positionals.count >= 2 else {
+            throw UsageError("add 至少需要提供归档和一个输入文件")
+        }
+        let url = try JuanshuAutomationSupport.existingFileURL(parsed.positionals[0], label: "归档")
+        let files = try JuanshuAutomationSupport.inputURLs(Array(parsed.positionals.dropFirst()))
+        let paths = parsed.values("as")
+        guard paths.isEmpty || paths.count == files.count else {
+            throw UsageError("--as 的数量必须与输入文件一致")
+        }
+        let result = try await JuanshuAutomationSupport.mutate(
+            .add(files: files, paths: paths),
+            archive: url,
+            password: try JuanshuAutomationSupport.password(parsed.value("password"))
+        )
+        write(JuanshuAutomationSupport.mutationSummary(result), to: .standardOutput)
     }
 
     private static func list(_ parsed: ParsedArguments) async throws {
@@ -325,11 +404,26 @@ public enum JuanshuCLI {
 
     private static func hash(_ parsed: ParsedArguments) async throws {
         let url = try singleArchive(parsed)
-        let includeSHA256 = parsed.flag("sha256") || !parsed.flag("crc32")
-        let includeCRC32 = parsed.flag("crc32")
-        let result = try await JuanshuAutomationSupport.checksum(at: url)
+        let requested = parsed.values("algorithm")
+        let algorithms: [ArchiveHashAlgorithm]
+        if parsed.flag("all") {
+            algorithms = ArchiveHashAlgorithm.allCases
+        } else if !requested.isEmpty {
+            algorithms = try requested.map { name in
+                guard let algorithm = ArchiveHashAlgorithm.parse(name) else {
+                    throw UsageError("未知哈希算法“\(name)”；用 --help 查看支持的名称")
+                }
+                return algorithm
+            }
+        } else {
+            var selected: [ArchiveHashAlgorithm] = []
+            if parsed.flag("sha256") || !parsed.flag("crc32") { selected.append(.sha256) }
+            if parsed.flag("crc32") { selected.append(.crc32) }
+            algorithms = selected
+        }
+        let result = try await JuanshuAutomationSupport.checksum(at: url, algorithms: algorithms)
         write(JuanshuAutomationSupport.checksumSummary(
-            archive: url, result: result, sha256: includeSHA256, crc32: includeCRC32
+            archive: url, result: result, algorithms: algorithms
         ), to: .standardOutput)
     }
 

@@ -110,6 +110,29 @@ struct AdvancedArchiveOperationTests {
         #expect(result.sha256 == "15e2b0d3c33891ebb0f1ef609ec419420c20e320ce94c65fbc8c3312448eb225")
     }
 
+    @Test func checksumComputesEverySevenZipAlgorithm() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("check.txt")
+        try Data("123456789".utf8).write(to: file)
+        let engine = SevenZipEngine(executableURL: advancedSevenZipExecutableURL())
+        let result = try await engine.checksum(
+            at: file,
+            algorithms: ArchiveHashAlgorithm.allCases,
+            onProgress: nil
+        )
+        #expect(result.values.count == 10)
+        #expect(result.values[.crc32] == "CBF43926")
+        #expect(result.values[.crc64] == "995DC9BBDF1939FA")
+        #expect(result.values[.sha1] == "F7C3BC1D808E04732ADF679965CCC34CA7AE3441")
+        #expect(result.values[.md5] == "25F9E794323B453885F5181F1B624D0B")
+        #expect(result.values[.xxh64] == "8CB841DB40E6AE83")
+        #expect(result.values[.sha3_256] == "87CD084D190E436F147322B90E7384F6A8E0676C99D21EF519EA718E51D45F9C")
+        #expect(result.orderedValues.map(\.0) == ArchiveHashAlgorithm.allCases)
+        #expect(ArchiveHashAlgorithm.parse("sha3-256") == .sha3_256)
+        #expect(ArchiveHashAlgorithm.parse("BLAKE2sp") == .blake2sp)
+    }
+
     @Test func integrityTestDetectsCorruption() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

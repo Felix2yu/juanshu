@@ -124,7 +124,7 @@ struct TestArchiveIntent: AppIntent {
 
 struct HashArchiveIntent: AppIntent {
     static let title: LocalizedStringResource = "计算归档哈希"
-    static let description = IntentDescription("计算文件或归档的 SHA-256 与 CRC32 校验值。")
+    static let description = IntentDescription("计算文件或归档的哈希；除 SHA-256 与 CRC32 外还支持 CRC64、MD5、SHA-1、SHA-384、SHA-512、SHA3-256、XXH64、BLAKE2sp。")
 
     @Parameter(title: "文件路径")
     var archive: String
@@ -135,13 +135,110 @@ struct HashArchiveIntent: AppIntent {
     @Parameter(title: "CRC32", default: false)
     var crc32: Bool
 
+    @Parameter(title: "算法", description: "可指定 SHA-256、CRC64、SHA3-256 等；留空时使用上面的开关。", default: [])
+    var algorithms: [String]
+
     static var parameterSummary: Summary { Summary("计算 \(\.$archive) 的哈希") }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let url = try JuanshuAutomationSupport.existingFileURL(archive, label: "文件")
-        let result = try await JuanshuAutomationSupport.checksum(at: url)
-        let summary = JuanshuAutomationSupport.checksumSummary(archive: url, result: result, sha256: sha256, crc32: crc32)
+        let selected: [ArchiveHashAlgorithm]
+        if algorithms.isEmpty {
+            var values: [ArchiveHashAlgorithm] = []
+            if sha256 { values.append(.sha256) }
+            if crc32 { values.append(.crc32) }
+            selected = values
+        } else {
+            selected = algorithms.compactMap { ArchiveHashAlgorithm.parse($0) }
+        }
+        let result = try await JuanshuAutomationSupport.checksum(at: url, algorithms: selected)
+        let summary = JuanshuAutomationSupport.checksumSummary(archive: url, result: result, algorithms: selected)
         return .result(dialog: IntentDialog(stringLiteral: summary))
+    }
+}
+
+struct DeleteArchiveEntriesIntent: AppIntent {
+    static let title: LocalizedStringResource = "删除归档内条目"
+    static let description = IntentDescription("从 ZIP、TAR 或 7z 归档中删除条目；操作在临时副本上进行。")
+
+    @Parameter(title: "归档路径")
+    var archive: String
+
+    @Parameter(title: "条目路径", description: "可提供多个，来自归档列表。")
+    var paths: [String]
+
+    @Parameter(title: "密码")
+    var password: String?
+
+    static var parameterSummary: Summary { Summary("从 \(\.$archive) 删除 \(\.$paths)") }
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let url = try JuanshuAutomationSupport.existingFileURL(archive, label: "归档")
+        let result = try await JuanshuAutomationSupport.mutate(
+            .delete(paths: paths),
+            archive: url,
+            password: try JuanshuAutomationSupport.password(password)
+        )
+        return .result(dialog: IntentDialog(stringLiteral: JuanshuAutomationSupport.mutationSummary(result)))
+    }
+}
+
+struct RenameArchiveEntryIntent: AppIntent {
+    static let title: LocalizedStringResource = "重命名归档内条目"
+    static let description = IntentDescription("重命名 ZIP、TAR 或 7z 归档内的单个条目。")
+
+    @Parameter(title: "归档路径")
+    var archive: String
+
+    @Parameter(title: "原路径")
+    var path: String
+
+    @Parameter(title: "新路径")
+    var destination: String
+
+    @Parameter(title: "密码")
+    var password: String?
+
+    static var parameterSummary: Summary { Summary("将 \(\.$path) 重命名为 \(\.$destination)") }
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let url = try JuanshuAutomationSupport.existingFileURL(archive, label: "归档")
+        let result = try await JuanshuAutomationSupport.mutate(
+            .rename(path: path, to: destination),
+            archive: url,
+            password: try JuanshuAutomationSupport.password(password)
+        )
+        return .result(dialog: IntentDialog(stringLiteral: JuanshuAutomationSupport.mutationSummary(result)))
+    }
+}
+
+struct AddArchiveEntriesIntent: AppIntent {
+    static let title: LocalizedStringResource = "添加归档内条目"
+    static let description = IntentDescription("向 ZIP、TAR 或 7z 归档添加或更新文件，可按指定路径放入。")
+
+    @Parameter(title: "归档路径")
+    var archive: String
+
+    @Parameter(title: "输入路径", description: "文件或文件夹，可提供多个。")
+    var inputs: [String]
+
+    @Parameter(title: "归档内路径", description: "可选；与输入路径一一对应；省略时使用原文件名。", default: [])
+    var paths: [String]
+
+    @Parameter(title: "密码")
+    var password: String?
+
+    static var parameterSummary: Summary { Summary("向 \(\.$archive) 添加 \(\.$inputs)") }
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let url = try JuanshuAutomationSupport.existingFileURL(archive, label: "归档")
+        let files = try JuanshuAutomationSupport.inputURLs(inputs)
+        let result = try await JuanshuAutomationSupport.mutate(
+            .add(files: files, paths: paths),
+            archive: url,
+            password: try JuanshuAutomationSupport.password(password)
+        )
+        return .result(dialog: IntentDialog(stringLiteral: JuanshuAutomationSupport.mutationSummary(result)))
     }
 }
 

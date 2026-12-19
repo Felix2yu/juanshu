@@ -123,6 +123,66 @@ struct ArchiveFormatDetectionTests {
     @Test func unknownExtensionReturnsNil() {
         #expect(ArchiveFormat.detect(from: URL(fileURLWithPath: "/tmp/sample.txt")) == nil)
     }
+
+    @Test func fallsBackToContentForUnknownExtensions() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let signatures: [(ArchiveFormat, [UInt8])] = [
+            (.zip, [0x50, 0x4B, 0x03, 0x04]),
+            (.sevenZip, [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]),
+            (.rar, [0x52, 0x61, 0x72, 0x21, 0x1A, 0x07]),
+            (.gzip, [0x1F, 0x8B]),
+            (.bzip2, Array("BZh9".utf8)),
+            (.xz, [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00]),
+            (.zstd, [0x28, 0xB5, 0x2F, 0xFD]),
+            (.z, [0x1F, 0x9D]),
+            (.ar, Array("!<arch>\n".utf8)),
+            (.rpm, [0xED, 0xAB, 0xEE, 0xDB]),
+            (.cab, Array("MSCF".utf8)),
+            (.chm, Array("ITSF".utf8)),
+            (.wim, Array("MSWIM".utf8)),
+            (.xar, Array("xar!".utf8)),
+            (.cpio, Array("070701".utf8))
+        ]
+        for (format, signature) in signatures {
+            let url = directory.appendingPathComponent("payload.bin")
+            try Data(signature).write(to: url)
+            #expect(ArchiveFormat.detect(from: url) == format, "签名应识别为 \(format.rawValue)")
+        }
+
+        for name in ["payload.ipa", "payload.jar", "payload.apk", "payload.docx"] {
+            let url = directory.appendingPathComponent(name)
+            try Data([0x50, 0x4B, 0x03, 0x04]).write(to: url)
+            #expect(ArchiveFormat.detect(from: url) == .zip, "\(name) 应按 ZIP 打开")
+        }
+
+        var iso = Data(repeating: 0, count: 32_774)
+        iso.replaceSubrange(32_769..<32_774, with: Array("CD001".utf8))
+        let isoURL = directory.appendingPathComponent("disc.bin")
+        try iso.write(to: isoURL)
+        #expect(ArchiveFormat.detect(from: isoURL) == .iso)
+
+        var dmg = Data(repeating: 0, count: 1024)
+        dmg.replaceSubrange(512..<516, with: Array("koly".utf8))
+        let dmgURL = directory.appendingPathComponent("image.bin")
+        try dmg.write(to: dmgURL)
+        #expect(ArchiveFormat.detect(from: dmgURL) == .dmg)
+
+        let unknown = directory.appendingPathComponent("plain.bin")
+        try Data("plain text".utf8).write(to: unknown)
+        #expect(ArchiveFormat.detect(from: unknown) == nil)
+    }
+
+    @Test func knownExtensionStillWinsOverContent() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("mislabeled.zip")
+        try Data([0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]).write(to: url)
+        #expect(ArchiveFormat.detect(from: url) == .zip)
+    }
 }
 
 @Suite("FormatCapabilities")
