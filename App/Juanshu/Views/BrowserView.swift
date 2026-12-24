@@ -3,6 +3,7 @@ import SwiftUI
 import ArchiveCore
 import ArchiveEngine
 import PreviewKit
+import UniformTypeIdentifiers
 
 struct BrowserView: View {
     @EnvironmentObject private var model: AppModel
@@ -10,68 +11,71 @@ struct BrowserView: View {
     let snapshot: ArchiveSnapshot
     @State private var searchText = ""
     @State private var selectedID: String?
+    @State private var selectedIDs: Set<String> = []
     @State private var sortOrder: ArchiveSortOrder = .name
     @State private var viewMode: BrowserViewMode = .list
     @State private var isCollectMode = false
     @State private var showSlideshow = false
     @State private var extractionPlan: ExtractionPlan?
+    @State private var activeExtractionPaths: [String]?
     /// 状态栏用的预览计划；与 sheet 触发源分开，避免一算计划就弹框。
     @State private var plannedExtraction: ExtractionPlan?
     @State private var showChecksum = false
-    @State private var cachedNodes: [ArchiveNode] = []
-    @State private var cachedCollectEntries: [ArchiveEntry] = []
-    @State private var cachedImageEntries: [ArchiveEntry] = []
+    @State private var showGrep = false
+    @State private var showEntryDigests = false
+    @State private var showDiff = false
+    @State private var showConvert = false
+    @State private var browserIndex = BrowserIndex.empty
+    @State private var expandedPaths: Set<String> = []
+    @State private var isBuildingIndex = false
+    @State private var isDropTargeted = false
+    @State private var indexGeneration = UUID()
     @StateObject private var thumbnails = ArchiveThumbnailStore()
 
     init(snapshot: ArchiveSnapshot, previewStore: ArchivePreviewStore) {
         self.snapshot = snapshot
         self._previewStore = ObservedObject(wrappedValue: previewStore)
-        let initialEntry = snapshot.visibleEntries.first(where: { !$0.isDirectory }) ?? snapshot.visibleEntries.first
-        _selectedID = State(initialValue: initialEntry?.id)
-        let initialNodes = Self.buildNodes(from: snapshot.visibleEntries, query: "", sortOrder: .name)
-        _cachedNodes = State(initialValue: initialNodes)
-        _cachedCollectEntries = State(initialValue: Self.buildCollectEntries(from: snapshot.visibleEntries, query: "", sortOrder: .name))
-        _cachedImageEntries = State(initialValue: Self.buildImageEntries(from: snapshot.visibleEntries))
     }
 
-    private var visibleEntries: [ArchiveEntry] { snapshot.visibleEntries }
     private var query: String { searchText.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var nodes: [ArchiveNode] { cachedNodes }
     private var selectedEntry: ArchiveEntry? {
-        visibleEntries.first { $0.id == selectedID }
+        guard let selectedID else { return nil }
+        return browserIndex.rows.first { $0.id == selectedID }?.entry
+            ?? browserIndex.iconEntries.first { $0.id == selectedID }
     }
-    private var collectEntries: [ArchiveEntry] { cachedCollectEntries }
-    private var imageEntries: [ArchiveEntry] { cachedImageEntries }
-
-    private static func buildNodes(from entries: [ArchiveEntry], query: String, sortOrder: ArchiveSortOrder) -> [ArchiveNode] {
-        let built = ArchiveNodeBuilder.build(from: entries)
-        let sorted = sortOrder == .name ? built : built.map { $0.sorted(by: sortOrder) }
-        return query.isEmpty ? sorted : sorted.compactMap { $0.filtered(by: query) }
+    /// 多选时传选中条目的 7zz 原始路径；未多选时为 nil（整包解压）。
+    private var selectedExtractionPaths: [String]? {
+        guard selectedIDs.count > 1 else { return nil }
+        let selected = Set(selectedIDs)
+        return snapshot.entries.filter { selected.contains($0.id) }.map(\.enginePath)
     }
+    private var collectEntries: [ArchiveEntry] { browserIndex.collectEntries }
+    private var imageEntries: [ArchiveEntry] { browserIndex.imageEntries }
 
-    private static func buildCollectEntries(from entries: [ArchiveEntry], query: String, sortOrder: ArchiveSortOrder) -> [ArchiveEntry] {
-        entries.filter { !$0.isDirectory }.filter {
-            query.isEmpty || $0.path.localizedCaseInsensitiveContains(query)
-        }.sorted {
-            switch sortOrder {
-            case .name: $0.name.localizedStandardCompare($1.name) == .orderedAscending
-            case .size: $0.size >= $1.size
-            case .date: ($0.modifiedDate ?? .distantPast) >= ($1.modifiedDate ?? .distantPast)
+    /// 索引构建全部放到后台线程，主线程只接收最终不可变快照。
+    private func rebuildIndex() {
+        let generation = UUID()
+        indexGeneration = generation
+        isBuildingIndex = true
+        let entries = snapshot.entries
+        let currentQuery = searchText
+        let currentSort = sortOrder
+        let currentExpanded = expandedPaths
+        Task.detached(priority: .userInitiated) {
+            let built = BrowserIndex.build(
+                entries: entries,
+                query: currentQuery,
+                sortOrder: currentSort,
+                expandedPaths: currentExpanded,
+                generation: generation
+            )
+            await MainActor.run {
+                guard generation == self.indexGeneration else { return }
+                self.browserIndex = built
+                self.isBuildingIndex = false
+                self.selectInitialEntry()
             }
         }
-    }
-
-    private static func buildImageEntries(from entries: [ArchiveEntry]) -> [ArchiveEntry] {
-        entries.filter { !$0.isDirectory && Self.imageExtensions.contains($0.pathExtension) }
-    }
-
-    /// 只在归档内容、搜索词或排序变化时重建派生数据，进度回调不再触发 O(n) 重算。
-    private func refreshDerivedData() {
-        let entries = snapshot.visibleEntries
-        let currentQuery = query
-        cachedNodes = Self.buildNodes(from: entries, query: currentQuery, sortOrder: sortOrder)
-        cachedCollectEntries = Self.buildCollectEntries(from: entries, query: currentQuery, sortOrder: sortOrder)
-        cachedImageEntries = Self.buildImageEntries(from: entries)
     }
 
     var body: some View {
@@ -88,19 +92,29 @@ struct BrowserView: View {
             statusBar
         }
         .navigationTitle(snapshot.url.lastPathComponent)
-        .onAppear { refreshExtractionPlan() }
+        .onAppear { refreshExtractionPlan(); rebuildIndex() }
+        .task(id: snapshot.url) { rebuildIndex() }
         .onChange(of: snapshot.url) { _, _ in
             selectedID = nil
+            selectedIDs = []
             searchText = ""
+            expandedPaths = []
+            browserIndex = .empty
             thumbnails.clear()
-            selectInitialEntry()
             refreshExtractionPlan()
-            refreshDerivedData()
         }
         .onChange(of: model.settings.defaultDestination) { _, _ in refreshExtractionPlan() }
         .onChange(of: model.settings.customDestination) { _, _ in refreshExtractionPlan() }
-        .onChange(of: searchText) { _, _ in refreshDerivedData() }
-        .onChange(of: sortOrder) { _, _ in refreshDerivedData() }
+        .onChange(of: selectedIDs) { _, ids in
+            if let selectedID, !ids.contains(selectedID) {
+                self.selectedID = ids.first
+            } else if selectedID == nil {
+                selectedID = ids.first
+            }
+        }
+        .onChange(of: searchText) { _, _ in rebuildIndex() }
+        .onChange(of: sortOrder) { _, _ in rebuildIndex() }
+        .onChange(of: expandedPaths) { _, _ in rebuildIndex() }
         .onChange(of: previewStore.previewURL) { _, url in
             thumbnails.load(url: url)
         }
@@ -118,7 +132,7 @@ struct BrowserView: View {
             }
         }
         .sheet(item: $extractionPlan) { plan in
-            ExtractionConfirmationView(plan: plan)
+            ExtractionConfirmationView(plan: plan, selectedPaths: activeExtractionPaths)
         }
         .sheet(isPresented: $showChecksum) {
             ChecksumView(result: model.checksumResult)
@@ -126,15 +140,64 @@ struct BrowserView: View {
         .sheet(isPresented: $showSlideshow) {
             ArchiveSlideshowView(entries: imageEntries, restoreEntry: selectedEntry, model: model, previewStore: previewStore)
         }
+        .sheet(isPresented: $showGrep) { GrepSheet() }
+        .sheet(isPresented: $showEntryDigests) { EntryDigestSheet(digests: model.entryDigests) }
+        .sheet(isPresented: $showDiff) { DiffSheet(result: model.diffResult) }
+        .sheet(isPresented: $showConvert) { ConvertSheet(sourceURL: snapshot.url) }
+        .overlay {
+            if isDropTargeted {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(Color.accentColor, lineWidth: 2)
+                    .background(Color.accentColor.opacity(0.06))
+                    .allowsHitTesting(false)
+            }
+        }
+        .onDrop(of: [UTType.fileURL.identifier], isTargeted: $isDropTargeted, perform: handleDrop)
+    }
+
+    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard !providers.isEmpty else { return false }
+        let group = DispatchGroup()
+        var dropped: [URL] = []
+        let lock = NSLock()
+        for provider in providers {
+            group.enter()
+            provider.loadObject(ofClass: URL.self) { url, _ in
+                if let url {
+                    lock.lock()
+                    dropped.append(url)
+                    lock.unlock()
+                }
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) {
+            guard !dropped.isEmpty else { return }
+            let others = dropped.filter { ArchiveFormat.detect(from: $0) == nil }
+            if !others.isEmpty {
+                // 拖入普通文件或文件夹：直接打开新建归档面板。
+                model.newArchiveInputURLs = dropped
+                model.showNewArchive = true
+            } else {
+                NSApp.delegate?.application(NSApp, open: dropped)
+            }
+        }
+        return true
     }
 
     private var toolbar: some View {
         HStack(spacing: 12) {
+            if !model.nestedArchives.isEmpty {
+                Button { model.backToParentArchive() } label: {
+                    Label(L("返回上层"), systemImage: "chevron.left")
+                }
+                .help(L("返回外层归档"))
+            }
             Button(action: openArchive) {
-                Label("打开", systemImage: "folder")
+                Label(L("打开"), systemImage: "folder")
             }
             Button(action: { model.showNewArchive = true }) {
-                Label("新建", systemImage: "plus")
+                Label(L("新建"), systemImage: "plus")
             }
             Spacer()
             Button {
@@ -147,14 +210,14 @@ struct BrowserView: View {
                         .resizable()
                         .scaledToFit()
                         .frame(width: 16, height: 16)
-                    Text("平铺文件")
+                    Text(L("平铺文件"))
                 }
                 .foregroundStyle(isCollectMode ? Color.accentColor : Color.primary)
             }
             .buttonStyle(.bordered)
             .accessibilityAddTraits(isCollectMode ? .isSelected : [])
-            .help("平铺显示全部文件")
-            Picker("视图", selection: $viewMode) {
+            .help(L("平铺显示全部文件"))
+            Picker(L("视图"), selection: $viewMode) {
                 Image(systemName: "list.bullet").tag(BrowserViewMode.list)
                 Image(systemName: "square.grid.2x2").tag(BrowserViewMode.icons)
             }
@@ -163,44 +226,66 @@ struct BrowserView: View {
             .labelsHidden()
             // 固定按内容宽度渲染，避免外层 frame 预留空白把两侧间距撑成两倍。
             .fixedSize()
-            .help("切换列表 / 图标视图")
-            .accessibilityLabel("视图")
+            .help(L("切换列表 / 图标视图"))
+            .accessibilityLabel(L("视图"))
             Button { showSlideshow = true } label: {
-                Label("幻灯片", systemImage: "play.rectangle")
+                Label(L("幻灯片"), systemImage: "play.rectangle")
             }
             .buttonStyle(.bordered)
             .disabled(imageEntries.isEmpty)
-            .accessibilityLabel("图片幻灯片")
-            Text(snapshot.format.displayName)
+            .accessibilityLabel(L("图片幻灯片"))
+            Text(L(snapshot.format.displayName))
                 .font(.caption.weight(.semibold))
                 .padding(.horizontal, 8)
                 .frame(height: 24)
                 .background(.quaternary, in: Capsule())
+            if snapshot.filenameEncoding != .utf8 || model.settings.filenameEncoding != .auto {
+                Menu("\(L("编码:")) \(L(model.settings.filenameEncoding == .auto ? snapshot.filenameEncoding.displayName : model.settings.filenameEncoding.displayName))") {
+                    ForEach(ArchiveFilenameEncoding.allCases) { encoding in
+                        Button(L(encoding.displayName)) { model.changeFilenameEncoding(encoding) }
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .font(.caption)
+                .help(L("文件名编码：非 UTF-8 归档乱码时手动切换"))
+            }
             if snapshot.isEncrypted {
-                Label("已加密", systemImage: "lock.fill")
+                Label(L("已加密"), systemImage: "lock.fill")
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
-            Menu("校验") {
-                Button("测试完整性") { model.testCurrentArchive() }
-                Button("计算 SHA-256 / CRC32") {
-                    model.checksumCurrentArchive()
-                    showChecksum = true
+            Menu(L("工具")) {
+                Section(L("校验")) {
+                    Button(L("测试完整性")) { model.testCurrentArchive() }
+                    Button(L("计算 SHA-256 / CRC32")) {
+                        model.checksumCurrentArchive()
+                        showChecksum = true
+                    }
+                    if model.checksumResult != nil {
+                        Button(L("查看校验结果")) { showChecksum = true }
+                    }
+                    Button(L("条目哈希清单")) {
+                        model.enqueueEntryDigests()
+                        showEntryDigests = true
+                    }
                 }
-                if model.checksumResult != nil {
-                    Button("查看校验结果") { showChecksum = true }
+                Section(L("分析")) {
+                    Button(L("归档内搜索…")) { showGrep = true }
+                    Button(L("与另一归档比较…")) { chooseDiffArchive() }
+                    Button(L("转换格式…")) { showConvert = true }
                 }
             }
             .disabled(model.activeOperation != nil)
             Button(action: presentExtractionPlan) {
-                Label("解压…", systemImage: "arrow.down.to.line")
+                Label(selectedExtractionPaths == nil ? L("解压…") : "解压选中 (\(selectedIDs.count))…", systemImage: "arrow.down.to.line")
             }
             .buttonStyle(.borderedProminent)
             .disabled(model.isExtracting)
             Button(action: { model.showSettings = true }) {
                 Image(systemName: "gearshape")
             }
-            .accessibilityLabel("设置")
+            .accessibilityLabel(L("设置"))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -211,7 +296,7 @@ struct BrowserView: View {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
-                TextField("搜索文件或路径", text: $searchText)
+                TextField(L("搜索文件或路径"), text: $searchText)
                     .textFieldStyle(.plain)
                 if !searchText.isEmpty {
                     Button(action: { searchText = "" }) {
@@ -219,21 +304,33 @@ struct BrowserView: View {
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
-                    .accessibilityLabel("清除搜索")
+                    .accessibilityLabel(L("清除搜索"))
                 }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
 
             HStack {
-                Text("\(snapshot.fileCount) 个文件 · \(snapshot.directoryCount) 个文件夹")
+                Text("\(browserIndex.counters.fileCount) 个文件 · \(browserIndex.counters.directoryCount) 个文件夹")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Picker("排序", selection: $sortOrder) {
-                    Text("名称").tag(ArchiveSortOrder.name)
-                    Text("大小").tag(ArchiveSortOrder.size)
-                    Text("修改时间").tag(ArchiveSortOrder.date)
+                if isBuildingIndex {
+                    ProgressView().controlSize(.small)
+                }
+                Menu {
+                    Button(L("展开顶层目录")) { expandTopLevelFolders() }
+                    Button(L("折叠全部目录")) { expandedPaths.removeAll() }
+                } label: {
+                    Image(systemName: "list.bullet.indent")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help(L("展开或折叠目录"))
+                Picker(L("排序"), selection: $sortOrder) {
+                    Text(L("名称")).tag(BrowserSortOrder.name)
+                    Text(L("大小")).tag(BrowserSortOrder.size)
+                    Text(L("修改时间")).tag(BrowserSortOrder.date)
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
@@ -246,12 +343,12 @@ struct BrowserView: View {
 
             if isCollectMode {
                 if collectEntries.isEmpty {
-                    ContentUnavailableView("没有匹配项", systemImage: "magnifyingglass", description: Text("试试其他关键词"))
+                    ContentUnavailableView(L("没有匹配项"), systemImage: "magnifyingglass", description: Text(L("试试其他关键词")))
                 } else if viewMode == .icons {
                     ScrollView {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 88), spacing: 12)], spacing: 14) {
                             ForEach(collectEntries) { entry in
-                                Button { selectedID = entry.id } label: {
+                                Button { selectIconEntry(entry) } label: {
                                     ArchiveIconTile(entry: entry, isSelected: selectedID == entry.id)
                                 }
                                 .buttonStyle(.plain)
@@ -263,7 +360,7 @@ struct BrowserView: View {
                         .padding(12)
                     }
                 } else {
-                    List(selection: $selectedID) {
+                    List(selection: $selectedIDs) {
                         ForEach(collectEntries) { entry in
                             ArchiveRow(entry: entry, query: query, thumbnail: selectedID == entry.id ? thumbnails.image : nil)
                                 .tag(entry.id)
@@ -274,29 +371,58 @@ struct BrowserView: View {
                     }
                     .listStyle(.sidebar)
                 }
-            } else if nodes.isEmpty {
-                ContentUnavailableView("没有匹配项", systemImage: "magnifyingglass", description: Text("试试其他关键词"))
+            } else if browserIndex.rows.isEmpty {
+                ContentUnavailableView(L("没有匹配项"), systemImage: "magnifyingglass", description: Text(L("试试其他关键词")))
             } else if viewMode == .icons {
-                iconGrid(for: nodes)
+                iconGrid(for: browserIndex.iconEntries)
             } else {
-                List(selection: $selectedID) {
-                    ForEach(nodes) { node in
-                        OutlineGroup(node, id: \.id, children: \.childNodes) { item in
+                List(selection: $selectedIDs) {
+                    ForEach(browserIndex.rows) { row in
+                        HStack(spacing: 4) {
+                            if row.hasChildren {
+                                Button {
+                                    toggleExpanded(row.entry.path)
+                                } label: {
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                        .rotationEffect(.degrees(expandedPaths.contains(row.entry.path) ? 90 : 0))
+                                }
+                                .buttonStyle(.plain)
+                                .frame(width: 16, height: 20)
+                                .accessibilityLabel(expandedPaths.contains(row.entry.path) ? L("折叠") : L("展开"))
+                            } else {
+                                Spacer().frame(width: 16)
+                            }
                             ArchiveRow(
-                                entry: item.entry,
+                                entry: row.entry,
                                 query: query,
-                                thumbnail: selectedID == item.id ? thumbnails.image : nil
+                                thumbnail: selectedID == row.id ? thumbnails.image : nil
                             )
-                                .tag(item.id)
-                                .contentShape(Rectangle())
-                                .onTapGesture(count: 2) { openEntry(item.entry) }
-                                .contextMenu { entryContextMenu(for: item.entry) }
                         }
+                        .padding(.leading, CGFloat(row.depth) * 14)
+                        .tag(row.id)
+                        .contentShape(Rectangle())
+                        .onTapGesture(count: 2) { openEntry(row.entry) }
+                        .contextMenu { entryContextMenu(for: row.entry) }
                     }
                 }
                 .listStyle(.sidebar)
             }
         }
+    }
+
+    private func toggleExpanded(_ path: String) {
+        if expandedPaths.contains(path) {
+            expandedPaths.remove(path)
+        } else {
+            expandedPaths.insert(path)
+        }
+    }
+
+    private func expandTopLevelFolders() {
+        let roots = browserIndex.childrenByParent[""] ?? []
+        expandedPaths = Set(roots.filter(\.isDirectory).map(\.path))
     }
 
     private var preview: some View {
@@ -319,7 +445,7 @@ struct BrowserView: View {
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if let error = previewStore.errorMessage {
-                        ContentUnavailableView("无法预览", systemImage: "exclamationmark.triangle", description: Text(error))
+                        ContentUnavailableView(L("无法预览"), systemImage: "exclamationmark.triangle", description: Text(error))
                     } else if let content = previewStore.textContent {
                         TextPreviewView(content: content)
                     } else if let url = previewStore.previewURL {
@@ -335,17 +461,17 @@ struct BrowserView: View {
                                 QuickLookPreviewView(url: url)
                             }
                             if model.isOpeningEntry {
-                                ProgressView("正在打开…")
+                                ProgressView(L("正在打开…"))
                                     .padding(12)
                                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
                             }
                         }
                     } else {
-                        ContentUnavailableView("没有预览", systemImage: "eye.slash", description: Text("双击文件可用系统应用打开，或解压后打开"))
+                        ContentUnavailableView(L("没有预览"), systemImage: "eye.slash", description: Text(L("双击文件可用系统应用打开，或解压后打开")))
                     }
                 }
             } else {
-                ContentUnavailableView("选择一个文件", systemImage: "cursorarrow.click", description: Text("内容会在这里预览，不会自动解压"))
+                ContentUnavailableView(L("选择一个文件"), systemImage: "cursorarrow.click", description: Text(L("内容会在这里预览，不会自动解压")))
             }
         }
     }
@@ -359,12 +485,12 @@ struct BrowserView: View {
                 .font(.title2.bold())
             Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 10) {
                 GridRow {
-                    Text("路径").foregroundStyle(.secondary)
+                    Text(L("路径")).foregroundStyle(.secondary)
                     Text(entry.path).textSelection(.enabled)
                 }
                 GridRow {
-                    Text("直接子项").foregroundStyle(.secondary)
-                    Text("\(visibleEntries.filter { $0.parentPath == entry.path }.count)")
+                    Text(L("直接子项")).foregroundStyle(.secondary)
+                    Text("\(browserIndex.childrenByParent[entry.path]?.count ?? 0)")
                 }
             }
             Spacer()
@@ -373,12 +499,11 @@ struct BrowserView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private func iconGrid(for nodes: [ArchiveNode]) -> some View {
-        let entries = nodes.flatMap(Self.flattenedEntries)
-        return ScrollView {
+    private func iconGrid(for entries: [ArchiveEntry]) -> some View {
+        ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 88), spacing: 12)], spacing: 14) {
                 ForEach(entries) { entry in
-                    Button { selectedID = entry.id } label: {
+                    Button { selectIconEntry(entry) } label: {
                         ArchiveIconTile(entry: entry, isSelected: selectedID == entry.id)
                     }
                     .buttonStyle(.plain)
@@ -391,33 +516,60 @@ struct BrowserView: View {
         }
     }
 
+    private func selectIconEntry(_ entry: ArchiveEntry) {
+        let modifiers = NSEvent.modifierFlags
+        if modifiers.contains(.command) || modifiers.contains(.shift) {
+            if selectedIDs.contains(entry.id) {
+                selectedIDs.remove(entry.id)
+            } else {
+                selectedIDs.insert(entry.id)
+                selectedID = entry.id
+            }
+        } else {
+            selectedIDs = [entry.id]
+            selectedID = entry.id
+        }
+    }
+
+    private func isNestedArchiveEntry(_ entry: ArchiveEntry) -> Bool {
+        !entry.isDirectory && !entry.isSymbolicLink
+            && ArchiveFormat.allCases.contains { $0.pathExtensions.contains(entry.pathExtension) }
+    }
+
     private func openEntry(_ entry: ArchiveEntry) {
         guard !entry.isDirectory else { return }
         selectedID = entry.id
-        model.openEntry(entry)
+        if isNestedArchiveEntry(entry) {
+            Task { await model.openNestedArchive(entry) }
+        } else {
+            model.openEntry(entry)
+        }
     }
 
     @ViewBuilder
     private func entryContextMenu(for entry: ArchiveEntry) -> some View {
         if !entry.isDirectory {
-            Button("打开") { openEntry(entry) }
+            Button(L("打开")) { openEntry(entry) }
                 .disabled(model.isOpeningEntry)
         }
-        Button("复制路径") {
+        if isNestedArchiveEntry(entry) {
+            Button(L("打开嵌套归档")) { Task { await model.openNestedArchive(entry) } }
+        }
+        Button(L("解压此条目…")) { presentExtractionPlan(paths: [entry.enginePath]) }
+        if selectedIDs.count > 1 {
+            Button(L("解压选中项…")) { presentExtractionPlan() }
+        }
+        Button(L("复制路径")) {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(entry.path, forType: .string)
         }
-    }
-
-    private static func flattenedEntries(_ node: ArchiveNode) -> [ArchiveEntry] {
-        [node.entry] + node.children.flatMap(flattenedEntries)
     }
 
     private var statusBar: some View {
         HStack(spacing: 12) {
             if let operation = model.activeOperation {
                 ProgressView(value: operation.progress).frame(width: 90)
-                Text("\(operation.kind.displayName) \(Int(operation.progress * 100))%")
+                Text("\(L(operation.kind.displayName)) \(Int(operation.progress * 100))%")
                 if let eta = operation.estimatedSecondsRemaining, eta > 0 {
                     Text("剩余 \(Duration.seconds(eta).formatted(.units(allowed: [.minutes, .seconds], width: .narrow)))")
                         .foregroundStyle(.secondary)
@@ -425,17 +577,20 @@ struct BrowserView: View {
                 if model.waitingOperationCount > 0 {
                     Text("队列 \(model.waitingOperationCount + 1)").foregroundStyle(.secondary)
                 }
-                Button("取消") { model.cancelOperation(operation.id) }
+                Button(L("取消")) { model.cancelOperation(operation.id) }
             } else if let result = model.extractionResult {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                Text("已解压到 \(result.finalURL.path)")
+                Image(systemName: result.isPartial ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                    .foregroundStyle(result.isPartial ? Color.orange : Color.green)
+                Text(result.isPartial
+                     ? "已保留可用文件到 \(result.finalURL.path)（\(result.failedPaths.count) 项损坏）"
+                     : "已解压到 \(result.finalURL.path)")
                     .lineLimit(1)
-                Button("在 Finder 中显示") { model.reveal(result.finalURL) }
+                Button(L("在 Finder 中显示")) { model.reveal(result.finalURL) }
             } else if let plan = plannedExtraction {
                 Image(systemName: "arrow.down.right.arrow.up.left")
                 Text(plan.summary)
             } else {
-                Text(ByteCountFormatter.string(fromByteCount: Int64(snapshot.uncompressedSize), countStyle: .file))
+                Text(ByteCountFormatter.string(fromByteCount: Int64(browserIndex.counters.uncompressedSize), countStyle: .file))
             }
             Spacer()
             Text(snapshot.url.deletingLastPathComponent().path)
@@ -449,19 +604,42 @@ struct BrowserView: View {
     }
 
     private func selectInitialEntry() {
-        guard selectedID == nil else { return }
-        let entry = visibleEntries.first(where: { !$0.isDirectory }) ?? visibleEntries.first
-        selectedID = entry?.id
+        let candidate = browserIndex.rows.first { !$0.entry.isDirectory }?.entry
+            ?? browserIndex.rows.first?.entry
+            ?? browserIndex.iconEntries.first(where: { !$0.isDirectory })
+            ?? browserIndex.iconEntries.first
+        guard let candidate else { return }
+        let stillVisible = selectedID.map { id in
+            browserIndex.rows.contains { $0.id == id } || browserIndex.iconEntries.contains { $0.id == id }
+        } ?? false
+        if !stillVisible {
+            selectedID = candidate.id
+            selectedIDs = [candidate.id]
+        }
     }
 
     private func openArchive() {
         if let url = FileDialogs.chooseArchive() { model.open(url) }
     }
 
-    private func presentExtractionPlan() {
+    private func chooseDiffArchive() {
+        let panel = NSOpenPanel()
+        panel.title = L("选择要比较的归档")
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = ArchiveFormat.allCases.flatMap(\.pathExtensions).compactMap { UTType(filenameExtension: $0) }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        model.enqueueDiff(with: url)
+        showDiff = true
+    }
+
+    private func presentExtractionPlan(paths: [String]? = nil) {
+        let selection = paths ?? selectedExtractionPaths
         do {
-            let plan = try model.makeExtractionPlan()
+            let plan = try model.makeExtractionPlan(selectedPaths: selection)
             plannedExtraction = plan
+            activeExtractionPaths = selection
             extractionPlan = plan
         } catch {
             model.errorMessage = error.localizedDescription
@@ -497,10 +675,10 @@ private struct PreviewHeader: View {
             Spacer()
             if !entry.isDirectory {
                 Button(action: onOpen) {
-                    Label("打开", systemImage: "arrow.up.forward.app")
+                    Label(L("打开"), systemImage: "arrow.up.forward.app")
                 }
                 .disabled(isOpening)
-                .help("用系统默认应用打开（无需整包解压）")
+                .help(L("用系统默认应用打开（无需整包解压）"))
             }
             if entry.isEncrypted {
                 Image(systemName: "lock.fill").foregroundStyle(.orange)
@@ -515,6 +693,7 @@ private struct PreviewHeader: View {
 }
 
 private struct ArchiveRow: View {
+    @EnvironmentObject private var model: AppModel
     let entry: ArchiveEntry
     let query: String
     let thumbnail: NSImage?
@@ -544,6 +723,7 @@ private struct ArchiveRow: View {
             }
         }
         .contentShape(Rectangle())
+        .onDrag { model.dragProvider(for: entry) }
     }
 
     private var highlightedName: AttributedString {
@@ -567,22 +747,22 @@ struct ChecksumView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("校验结果").font(.title2.bold())
+            Text(L("校验结果")).font(.title2.bold())
             if let result {
-                LabeledContent("文件大小") {
+                LabeledContent(L("文件大小")) {
                     Text(ByteCountFormatter.string(fromByteCount: Int64(result.byteCount), countStyle: .file))
                 }
                 ForEach(result.orderedValues.map {
-                    ChecksumDisplay(id: $0.0.rawValue, title: $0.0.displayName, value: $0.1.uppercased())
+                    ChecksumDisplay(id: $0.0.rawValue, title: L($0.0.displayName), value: $0.1.uppercased())
                 }) { item in
                     checksumRow(item.title, item.value)
                 }
             } else {
-                ProgressView("正在计算…")
+                ProgressView(L("正在计算…"))
             }
             HStack {
                 Spacer()
-                Button("完成") { dismiss() }
+                Button(L("完成")) { dismiss() }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
             }
@@ -601,7 +781,7 @@ struct ChecksumView: View {
                 .font(.caption.monospaced())
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button("复制") {
+            Button(L("复制")) {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(value, forType: .string)
             }
@@ -616,6 +796,7 @@ private enum BrowserViewMode: Hashable {
 }
 
 private struct ArchiveIconTile: View {
+    @EnvironmentObject private var model: AppModel
     let entry: ArchiveEntry
     let isSelected: Bool
 
@@ -637,6 +818,7 @@ private struct ArchiveIconTile: View {
                 .stroke(isSelected ? Color.accentColor : Color.clear, lineWidth: 1)
         )
         .contentShape(Rectangle())
+        .onDrag { model.dragProvider(for: entry) }
     }
 }
 
@@ -655,21 +837,21 @@ private struct ArchiveSlideshowView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(currentEntry?.name ?? "图片幻灯片")
+                Text(currentEntry?.name ?? L("图片幻灯片"))
                     .font(.headline)
                     .lineLimit(1)
                 Spacer()
                 Text("\(currentIndex + 1) / \(entries.count)")
                     .foregroundStyle(.secondary)
-                Button("完成") { dismiss() }
+                Button(L("完成")) { dismiss() }
             }
             .padding(16)
             Divider()
             ZStack {
                 if previewStore.isLoading {
-                    ProgressView("正在加载图片…")
+                    ProgressView(L("正在加载图片…"))
                 } else if let error = previewStore.errorMessage {
-                    ContentUnavailableView("无法显示图片", systemImage: "photo.badge.exclamationmark", description: Text(error))
+                    ContentUnavailableView(L("无法显示图片"), systemImage: "photo.badge.exclamationmark", description: Text(error))
                 } else if let url = previewStore.previewURL {
                     QuickLookPreviewView(url: url)
                 }
@@ -678,7 +860,7 @@ private struct ArchiveSlideshowView: View {
             .background(Color.black)
             Divider()
             HStack {
-                Button("上一张") { move(by: -1) }
+                Button(L("上一张")) { move(by: -1) }
                     .disabled(currentIndex == 0)
                 Spacer()
                 Button { dismiss() } label: {
@@ -686,7 +868,7 @@ private struct ArchiveSlideshowView: View {
                 }
                     .keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("下一张") { move(by: 1) }
+                Button(L("下一张")) { move(by: 1) }
                     .disabled(currentIndex >= entries.count - 1)
             }
             .padding(16)
@@ -714,85 +896,15 @@ private struct ArchiveSlideshowView: View {
     }
 }
 
-private enum ArchiveSortOrder {
-    case name, size, date
-}
-
 private extension BrowserView {
-    static let imageExtensions: Set<String> = [
-        "jpg", "jpeg", "png", "gif", "heic", "heif", "webp", "tiff", "tif", "bmp", "pdf"
-    ]
-
     /// 位图走 NSImageView 等比预览；PDF 保留 QuickLook 以支持翻页。
-    static let rasterImageExtensions: Set<String> = imageExtensions.subtracting(["pdf"])
-}
-
-private struct ArchiveNode: Identifiable {
-    let id: String
-    let entry: ArchiveEntry
-    let children: [ArchiveNode]
-
-    var childNodes: [ArchiveNode]? { children.isEmpty ? nil : children }
-
-    func sorted(by order: ArchiveSortOrder) -> ArchiveNode {
-        let sortedChildren = children.map { $0.sorted(by: order) }.sorted { lhs, rhs in
-            switch order {
-            case .name: lhs.entry.name.localizedStandardCompare(rhs.entry.name) == .orderedAscending
-            case .size: lhs.entry.size >= rhs.entry.size
-            case .date: (lhs.entry.modifiedDate ?? .distantPast) >= (rhs.entry.modifiedDate ?? .distantPast)
-            }
-        }
-        return ArchiveNode(id: id, entry: entry, children: sortedChildren)
-    }
-
-    func filtered(by query: String) -> ArchiveNode? {
-        if entry.path.localizedCaseInsensitiveContains(query) { return self }
-        let matches = children.compactMap { $0.filtered(by: query) }
-        return matches.isEmpty ? nil : ArchiveNode(id: id, entry: entry, children: matches)
-    }
-}
-
-private enum ArchiveNodeBuilder {
-    static func build(from entries: [ArchiveEntry]) -> [ArchiveNode] {
-        var records: [String: (entry: ArchiveEntry, children: Set<String>)] = [:]
-        for entry in entries {
-            records[entry.path] = (entry, [])
-        }
-
-        for entry in entries {
-            let components = entry.pathComponents
-            guard components.count > 1 else { continue }
-            for index in 1..<components.count {
-                let parentPath = components[0..<index].joined(separator: "/")
-                if records[parentPath] == nil {
-                    records[parentPath] = (ArchiveEntry(path: parentPath, isDirectory: true, size: 0), [])
-                }
-            }
-        }
-
-        var childrenByParent: [String: [String]] = [:]
-        for path in records.keys {
-            let parent = records[path]!.entry.parentPath
-            childrenByParent[parent ?? "", default: []].append(path)
-        }
-
-        func buildNode(_ path: String) -> ArchiveNode {
-            let record = records[path]!
-            let children = (childrenByParent[path] ?? []).sorted {
-                records[$0]!.entry.name.localizedStandardCompare(records[$1]!.entry.name) == .orderedAscending
-            }.map(buildNode)
-            return ArchiveNode(id: path, entry: record.entry, children: children)
-        }
-
-        return (childrenByParent[""] ?? []).sorted {
-            records[$0]!.entry.name.localizedStandardCompare(records[$1]!.entry.name) == .orderedAscending
-        }.map(buildNode)
-    }
+    static let rasterImageExtensions: Set<String> = BrowserIndex.imageExtensions.subtracting(["pdf"])
 }
 
 struct ExtractionConfirmationView: View {
     @EnvironmentObject private var model: AppModel
     let plan: ExtractionPlan
+    let selectedPaths: [String]?
     @Environment(\.dismiss) private var dismiss
     @State private var collisionPolicy: ArchiveExtractor.CollisionPolicy = .keepBoth
     @State private var extractionOptions = ArchiveExtractionOptions.default
@@ -808,6 +920,7 @@ struct ExtractionConfirmationView: View {
         case skipEmpty
         case flatten
         case windowsSafe
+        case keepBroken
         case collisionKeepBoth
         case collisionReplace
         case cancel
@@ -836,7 +949,7 @@ struct ExtractionConfirmationView: View {
 
     private func chooseDestination() {
         guard let url = FileDialogs.chooseDestinationDirectory(
-            title: "选择解压位置",
+            title: L("选择解压位置"),
             startingAt: effectiveDestination
         ) else { return }
         // 选回默认位置时清掉临时覆盖，避免误显示为“已修改”。
@@ -846,14 +959,14 @@ struct ExtractionConfirmationView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("确认解压")
+                Text(L("确认解压"))
                     .font(.title2.bold())
                 Text(effectivePlan.summary)
                     .foregroundStyle(.secondary)
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("目标位置")
+                Text(L("目标位置"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 HStack(spacing: 8) {
@@ -872,11 +985,11 @@ struct ExtractionConfirmationView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                    Button("选择…") { chooseDestination() }
+                    Button(L("选择…")) { chooseDestination() }
                         .focused($focusedField, equals: .destination)
                     if destinationOverride != nil {
-                        Button("默认") { destinationOverride = nil }
-                            .help("恢复设置中的默认位置")
+                        Button(L("默认")) { destinationOverride = nil }
+                            .help(L("恢复设置中的默认位置"))
                     }
                 }
                 .padding(10)
@@ -893,7 +1006,8 @@ struct ExtractionConfirmationView: View {
                     if !isExtractionOptionsExpanded {
                         if focusedField == .skipEmpty
                             || focusedField == .flatten
-                            || focusedField == .windowsSafe {
+                            || focusedField == .windowsSafe
+                            || focusedField == .keepBroken {
                             focusedField = .options
                         }
                     }
@@ -904,7 +1018,7 @@ struct ExtractionConfirmationView: View {
                             .foregroundStyle(.secondary)
                             .imageScale(.small)
                             .rotationEffect(.degrees(isExtractionOptionsExpanded ? 90 : 0))
-                        Text("解压选项")
+                        Text(L("解压选项"))
                         Spacer(minLength: 0)
                     }
                     .contentShape(Rectangle())
@@ -913,18 +1027,20 @@ struct ExtractionConfirmationView: View {
                 }
                 .buttonStyle(.plain)
                 .focused($focusedField, equals: .options)
-                .accessibilityLabel("解压选项")
-                .accessibilityValue(isExtractionOptionsExpanded ? "已展开" : "已折叠")
+                .accessibilityLabel(L("解压选项"))
+                .accessibilityValue(isExtractionOptionsExpanded ? L("已展开") : L("已折叠"))
                 .accessibilityAddTraits(.isButton)
 
                 if isExtractionOptionsExpanded {
                     VStack(alignment: .leading, spacing: 8) {
-                        Toggle("跳过空文件夹", isOn: $extractionOptions.skipEmptyDirectories)
+                        Toggle(L("跳过空文件夹"), isOn: $extractionOptions.skipEmptyDirectories)
                             .focused($focusedField, equals: .skipEmpty)
-                        Toggle("平铺目录（保留外层目标文件夹）", isOn: $extractionOptions.flattenDirectories)
+                        Toggle(L("平铺目录（保留外层目标文件夹）"), isOn: $extractionOptions.flattenDirectories)
                             .focused($focusedField, equals: .flatten)
-                        Toggle("使用 Windows 安全文件名", isOn: $extractionOptions.windowsSafeNames)
+                        Toggle(L("使用 Windows 安全文件名"), isOn: $extractionOptions.windowsSafeNames)
                             .focused($focusedField, equals: .windowsSafe)
+                        Toggle(L("抢救损坏归档（保留可用文件）"), isOn: $extractionOptions.keepBroken)
+                            .focused($focusedField, equals: .keepBroken)
                     }
                     .padding(.top, 6)
                     .transition(.opacity.combined(with: .move(edge: .top)))
@@ -933,32 +1049,33 @@ struct ExtractionConfirmationView: View {
 
             if hasFileCollision {
                 VStack(alignment: .leading, spacing: 8) {
-                    Label("目标文件已存在", systemImage: "exclamationmark.triangle")
+                    Label(L("目标文件已存在"), systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
-                    Picker("冲突处理", selection: $collisionPolicy) {
-                        Text("保留两者").tag(ArchiveExtractor.CollisionPolicy.keepBoth)
-                        Text("替换（原文件移到废纸篓）").tag(ArchiveExtractor.CollisionPolicy.replace)
+                    Picker(L("冲突处理"), selection: $collisionPolicy) {
+                        Text(L("保留两者")).tag(ArchiveExtractor.CollisionPolicy.keepBoth)
+                        Text(L("替换（原文件移到废纸篓）")).tag(ArchiveExtractor.CollisionPolicy.replace)
                     }
                     .pickerStyle(.radioGroup)
                     .focused($focusedField, equals: .collisionKeepBoth)
                 }
             } else if FileManager.default.fileExists(atPath: effectivePlan.targetURL.path) {
-                Label("目标已存在，将自动使用“名称 2”等新名称，不覆盖现有内容。", systemImage: "info.circle")
+                Label(L("目标已存在，将自动使用“名称 2”等新名称，不覆盖现有内容。"), systemImage: "info.circle")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
 
             HStack {
                 Spacer()
-                Button("取消") { dismiss() }
+                Button(L("取消")) { dismiss() }
                     .focused($focusedField, equals: .cancel)
-                Button("解压") {
+                Button(L("解压")) {
                     let destination = destinationOverride
                     dismiss()
                     model.extract(
                         collisionPolicy: collisionPolicy,
                         options: extractionOptions,
-                        destinationDirectory: destination
+                        destinationDirectory: destination,
+                        selectedPaths: selectedPaths
                     )
                 }
                 .keyboardShortcut(.defaultAction)

@@ -485,6 +485,7 @@ struct ArchiveExtractorTests {
 
         let firstResult = try await extractor.extract(archiveURL: archive, entries: entries, password: nil, destinationDirectory: directory)
         #expect(firstResult.finalURL.lastPathComponent == "sample")
+        #expect(!FileManager.default.fileExists(atPath: firstResult.finalURL.appendingPathComponent(".owner").path))
         #expect(try String(contentsOf: firstResult.finalURL.appendingPathComponent("a.txt"), encoding: .utf8) == "alpha")
 
         let secondResult = try await extractor.extract(archiveURL: archive, entries: entries, password: nil, destinationDirectory: directory)

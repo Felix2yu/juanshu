@@ -140,10 +140,18 @@ public enum ArchiveFormat: String, Codable, Sendable, CaseIterable, Identifiable
     }
 
     public static func detect(from url: URL) -> ArchiveFormat? {
-        if let byExtension = detectFromExtension(at: url) { return byExtension }
+        // 分卷归一到首卷/主卷后再识别格式，使 .7z.002 / .z01 / .r00 等任意卷都可用。
+        let canonical = ArchiveVolumeSet.canonicalURL(for: url)
+        if let byExtension = detectFromExtension(at: canonical) { return byExtension }
         // 扩展名无法识别时回退到文件头：.ipa/.jar/.apk/.docx 等本质都是 ZIP，
         // 改名的归档也能打开；已识别的扩展名保持原有行为，不被内容覆盖。
-        return detectFromContent(at: url)
+        return detectFromContent(at: canonical)
+    }
+
+    /// 由扩展名（不带点）判断格式，供分卷与容器识别复用。
+    public static func detectFromExtensionHint(_ ext: String) -> ArchiveFormat? {
+        let lower = ext.lowercased()
+        return allCases.first { $0.pathExtensions.contains(lower) }
     }
 
     private static func detectFromExtension(at url: URL) -> ArchiveFormat? {
@@ -215,7 +223,10 @@ public enum ArchiveFormat: String, Codable, Sendable, CaseIterable, Identifiable
 }
 
 public struct ArchiveEntry: Identifiable, Hashable, Sendable {
+    /// 展示给用户的路径（可能已按文件名编码还原）。
     public let path: String
+    /// 7zz 识别的原始路径；仅当编码转换发生时与 `path` 不同，传给引擎时必须使用它。
+    public let rawPath: String?
     public let isDirectory: Bool
     public let size: UInt64
     public let compressedSize: UInt64?
@@ -223,6 +234,8 @@ public struct ArchiveEntry: Identifiable, Hashable, Sendable {
     public let isEncrypted: Bool
     public let method: String?
     public let attributes: String?
+    /// 7zz 列表中的 CRC32 值（十六进制），用于条目级哈希清单与快速差异判断。
+    public let crc32: String?
 
     public init(
         path: String,
@@ -232,9 +245,12 @@ public struct ArchiveEntry: Identifiable, Hashable, Sendable {
         modifiedDate: Date? = nil,
         isEncrypted: Bool = false,
         method: String? = nil,
-        attributes: String? = nil
+        attributes: String? = nil,
+        rawPath: String? = nil,
+        crc32: String? = nil
     ) {
         self.path = path
+        self.rawPath = rawPath
         self.isDirectory = isDirectory
         self.size = size
         self.compressedSize = compressedSize
@@ -242,7 +258,11 @@ public struct ArchiveEntry: Identifiable, Hashable, Sendable {
         self.isEncrypted = isEncrypted
         self.method = method
         self.attributes = attributes
+        self.crc32 = crc32
     }
+
+    /// 传给 7zz 的条目路径。
+    public var enginePath: String { rawPath ?? path }
 
     public var id: String { path }
 
@@ -284,11 +304,19 @@ public struct ArchiveSnapshot: Sendable {
     public let url: URL
     public let format: ArchiveFormat
     public let entries: [ArchiveEntry]
+    /// 当前列表采用的编码；`.auto` 表示由引擎自动检测后已还原。
+    public let filenameEncoding: ArchiveFilenameEncoding
 
-    public init(url: URL, format: ArchiveFormat, entries: [ArchiveEntry]) {
+    public init(
+        url: URL,
+        format: ArchiveFormat,
+        entries: [ArchiveEntry],
+        filenameEncoding: ArchiveFilenameEncoding = .auto
+    ) {
         self.url = url
         self.format = format
         self.entries = entries
+        self.filenameEncoding = filenameEncoding
     }
 
     public var visibleEntries: [ArchiveEntry] {
@@ -342,6 +370,10 @@ public enum ArchiveError: LocalizedError, Sendable, Equatable {
     case archiveTestFailed
     case unsupportedOperation(String)
     case singleStreamRequiresSingleFile(String)
+    /// 部分条目损坏，但可用文件已保留在目标位置；关联失败条目路径。
+    case partiallyCorrupted(failedPaths: [String])
+    /// 分卷归档缺少指定的卷文件。
+    case missingVolumes([String])
 
     public var errorDescription: String? {
         switch self {
@@ -393,6 +425,10 @@ public enum ArchiveError: LocalizedError, Sendable, Equatable {
             message
         case .singleStreamRequiresSingleFile(let name):
             "\(name) 是单流压缩格式，只能压缩一个文件。如需打包多个文件或文件夹，请改用 ZIP、TAR 或 7z。"
+        case .partiallyCorrupted(let failedPaths):
+            "归档部分损坏，已保留可用文件（\(failedPaths.count) 个条目未能解压）"
+        case .missingVolumes(let names):
+            "分卷归档缺少卷文件：\(names.joined(separator: "、"))"
         }
     }
 }

@@ -12,6 +12,10 @@ public enum ArchiveOperationKind: String, Sendable, Identifiable {
     case extract
     case test
     case checksum
+    case grep
+    case entryHash
+    case diff
+    case convert
 
     public var id: String { rawValue }
 
@@ -21,6 +25,10 @@ public enum ArchiveOperationKind: String, Sendable, Identifiable {
         case .extract: "解压"
         case .test: "完整性测试"
         case .checksum: "哈希校验"
+        case .grep: "归档内搜索"
+        case .entryHash: "条目哈希清单"
+        case .diff: "归档比较"
+        case .convert: "转换格式"
         }
     }
 }
@@ -68,9 +76,16 @@ public final class AppModel: ObservableObject {
     private let engine: any ArchiveEngine
     private let extractor: ArchiveExtractor
     public let previewStore: ArchivePreviewStore
-    public let settings = AppSettings()
+    public let settings: AppSettings
+    /// 多窗口共享同一个内存密码库；退出应用时统一清零。
+    public static let sharedPasswordStore = PasswordSessionStore()
+    public let passwordStore = AppModel.sharedPasswordStore
 
     @Published public private(set) var snapshot: ArchiveSnapshot?
+    @Published public private(set) var filenameEncoding: ArchiveFilenameEncoding = .auto
+    /// 逐层下钻的嵌套归档路径；最后一个即当前打开的归档。
+    @Published public private(set) var nestedArchives: [URL] = []
+    private var rootArchiveURL: URL?
     @Published public private(set) var isLoading = false
     @Published public var errorMessage: String?
     @Published public var lastSuccessMessage: String?
@@ -80,6 +95,9 @@ public final class AppModel: ObservableObject {
     @Published public var extractionResult: ExtractionResult?
     @Published public private(set) var creationResult: ArchiveCreationResult?
     @Published public private(set) var checksumResult: ArchiveChecksumResult?
+    @Published public private(set) var grepResult: ArchiveGrepResult?
+    @Published public private(set) var entryDigests: [ArchiveEntryDigest]?
+    @Published public private(set) var diffResult: ArchiveDiffResult?
     @Published public var showNewArchive = false
     @Published public var newArchiveInputURLs: [URL] = []
     @Published public var showSettings = false
@@ -102,11 +120,12 @@ public final class AppModel: ObservableObject {
     private let recentKey = "JuanshuRecentArchives"
     private let finderGuideKey = "JuanshuFinderGuideShown"
 
-    public init() {
+    public init(settings: AppSettings = .shared) {
         let engine = SevenZipEngine()
         self.engine = engine
         self.extractor = ArchiveExtractor(engine: engine)
         self.previewStore = ArchivePreviewStore(engine: engine)
+        self.settings = settings
         self.showFinderGuide = !UserDefaults.standard.bool(forKey: finderGuideKey)
         loadRecent()
     }
@@ -124,7 +143,18 @@ public final class AppModel: ObservableObject {
     }
 
     public func open(_ url: URL) {
-        ArchiveExtractor.cleanupStaging(in: url.deletingLastPathComponent())
+        if nestedArchives.last != url {
+            nestedArchives = []
+            rootArchiveURL = url
+        }
+        // 分卷缺失直接给出明确提示，不必等 7zz 报晦涩的归档错误。
+        if let volumeSet = ArchiveVolumeSet.detect(for: url), volumeSet.isVolumeSet, !volumeSet.missingVolumes.isEmpty {
+            pendingArchiveURL = url
+            errorMessage = ArchiveError.missingVolumes(volumeSet.missingVolumes).localizedDescription
+            return
+        }
+        let resolvedURL = ArchiveVolumeSet.canonicalURL(for: url)
+        ArchiveExtractor.cleanupStaging(in: resolvedURL.deletingLastPathComponent())
         openTask?.cancel()
         openEntryTask?.cancel()
         openEntryGeneration = UUID()
@@ -139,9 +169,9 @@ public final class AppModel: ObservableObject {
         errorMessage = nil
         needsPassword = false
         passwordError = nil
-        pendingArchiveURL = url
+        pendingArchiveURL = resolvedURL
         openTask = Task { [weak self] in
-            await self?.loadArchive(at: url, password: nil, generation: generation)
+            await self?.loadArchive(at: resolvedURL, password: nil, generation: generation, tryCachedPasswords: true)
         }
     }
 
@@ -160,9 +190,12 @@ public final class AppModel: ObservableObject {
         needsPassword = false
         passwordError = nil
         errorMessage = nil
+        sessionPassword?.zeroize()
         sessionPassword = nil
         previewRequest = nil
         previewStore.cleanup()
+        nestedArchives = []
+        rootArchiveURL = nil
         cleanupOpenedFiles()
     }
 
@@ -177,7 +210,15 @@ public final class AppModel: ObservableObject {
         for task in tasks { await task.value }
         if let currentOpenTask { await currentOpenTask.value }
         cleanupAllKnownStagingDirectories()
+        passwordStore.clear()
         close()
+    }
+
+    /// 立即清空会话密码库并覆写内存中的密码字节。
+    public func clearSessionPasswords() {
+        passwordStore.clear()
+        sessionPassword?.zeroize()
+        sessionPassword = nil
     }
 
     public var hasActiveOperations: Bool {
@@ -195,6 +236,20 @@ public final class AppModel: ObservableObject {
         if let custom = settings.customDestination { directories.append(custom) }
         for directory in Set(directories) {
             ArchiveExtractor.cleanupStaging(in: directory)
+        }
+    }
+
+    /// 切换文件名编码并重新读取当前归档目录，列表与后续解压会使用同一套编码映射。
+    public func changeFilenameEncoding(_ encoding: ArchiveFilenameEncoding) {
+        guard settings.filenameEncoding != encoding else { return }
+        settings.filenameEncoding = encoding
+        guard let url = pendingArchiveURL else { return }
+        openTask?.cancel()
+        openGeneration = UUID()
+        let generation = openGeneration
+        let password = sessionPassword?.reveal()
+        openTask = Task { [weak self] in
+            await self?.loadArchive(at: url, password: password, generation: generation)
         }
     }
 
@@ -217,11 +272,17 @@ public final class AppModel: ObservableObject {
         isLoading = false
     }
 
-    public func makeExtractionPlan(destinationDirectory: URL? = nil) throws -> ExtractionPlan? {
+    public func makeExtractionPlan(
+        destinationDirectory: URL? = nil,
+        selectedPaths: [String]? = nil
+    ) throws -> ExtractionPlan? {
         guard let snapshot else { return nil }
+        let requested = selectedPaths.map { Set($0) }
+        let entries = requested == nil ? snapshot.entries : snapshot.entries.filter { requested!.contains($0.enginePath) }
+        guard !entries.isEmpty else { return nil }
         return try ExtractionPlanner.plan(
             archiveURL: snapshot.url,
-            entries: snapshot.entries,
+            entries: entries,
             destinationDirectory: destinationDirectory ?? settings.destination(for: snapshot.url)
         )
     }
@@ -234,16 +295,18 @@ public final class AppModel: ObservableObject {
     public func extract(
         collisionPolicy: ArchiveExtractor.CollisionPolicy = .keepBoth,
         options: ArchiveExtractionOptions = .default,
-        destinationDirectory: URL? = nil
+        destinationDirectory: URL? = nil,
+        selectedPaths: [String]? = nil
     ) {
         guard let snapshot, !isExtracting else { return }
         let archiveURL = snapshot.url
         let entries = snapshot.entries
-        let password = snapshot.isEncrypted ? sessionPassword : nil
+        let password = snapshot.isEncrypted ? sessionPassword?.reveal() : nil
         let destination = destinationDirectory ?? settings.destination(for: archiveURL)
         errorMessage = nil
         extractionResult = nil
-        enqueueOperation(kind: .extract, title: archiveURL.lastPathComponent) { [weak self] progress in
+        let title = selectedPaths == nil ? archiveURL.lastPathComponent : "\(archiveURL.lastPathComponent)（选中 \(selectedPaths!.count) 项）"
+        enqueueOperation(kind: .extract, title: title) { [weak self] progress in
             guard let self else { throw CancellationError() }
             let result = try await self.extractor.extract(
                 archiveURL: archiveURL,
@@ -252,10 +315,13 @@ public final class AppModel: ObservableObject {
                 destinationDirectory: destination,
                 collisionPolicy: collisionPolicy,
                 options: options,
+                selectedPaths: selectedPaths,
                 onProgress: progress
             )
             self.extractionResult = result
-            if self.settings.revealAfterExtraction {
+            if result.isPartial {
+                self.lastSuccessMessage = L("已保留可用文件，") + "\(result.failedPaths.count) " + L("个损坏条目未能解压")
+            } else if self.settings.revealAfterExtraction {
                 self.reveal(result.finalURL)
             }
         }
@@ -307,6 +373,79 @@ public final class AppModel: ObservableObject {
             guard let self else { throw CancellationError() }
             let result = try await self.engine.checksum(at: url, algorithms: algorithms, onProgress: progress)
             self.checksumResult = result
+        }
+    }
+
+    @discardableResult
+    public func enqueueGrep(
+        pattern: String,
+        isRegularExpression: Bool = false,
+        isCaseSensitive: Bool = false,
+        maxMatches: Int = 500
+    ) -> UUID {
+        guard let snapshot else { return UUID() }
+        let url = snapshot.url
+        let entries = snapshot.entries
+        let password = snapshot.isEncrypted ? sessionPassword?.reveal() : nil
+        let options = ArchiveGrepOptions(
+            pattern: pattern,
+            isRegularExpression: isRegularExpression,
+            isCaseSensitive: isCaseSensitive,
+            maxMatches: maxMatches
+        )
+        grepResult = nil
+        return enqueueOperation(kind: .grep, title: "\(url.lastPathComponent) · \(pattern)") { [weak self] progress in
+            guard let self else { throw CancellationError() }
+            self.grepResult = try await self.engine.grep(
+                at: url, password: password, entries: entries, options: options, onProgress: progress
+            )
+        }
+    }
+
+    @discardableResult
+    public func enqueueEntryDigests() -> UUID {
+        guard let snapshot else { return UUID() }
+        let url = snapshot.url
+        let entries = snapshot.entries
+        let password = snapshot.isEncrypted ? sessionPassword?.reveal() : nil
+        entryDigests = nil
+        return enqueueOperation(kind: .entryHash, title: url.lastPathComponent) { [weak self] progress in
+            guard let self else { throw CancellationError() }
+            self.entryDigests = try await self.engine.entryDigests(
+                at: url, password: password, entries: entries,
+                includeSHA256: true, maximumEntrySize: 256 * 1024 * 1024, onProgress: progress
+            )
+        }
+    }
+
+    @discardableResult
+    public func enqueueDiff(with otherURL: URL) -> UUID {
+        guard let snapshot else { return UUID() }
+        let left = snapshot.url
+        let leftPassword = snapshot.isEncrypted ? sessionPassword?.reveal() : nil
+        diffResult = nil
+        return enqueueOperation(kind: .diff, title: otherURL.lastPathComponent) { [weak self] progress in
+            guard let self else { throw CancellationError() }
+            self.diffResult = try await self.engine.diffArchives(
+                left: left, right: otherURL, leftPassword: leftPassword,
+                rightPassword: nil, verifyContent: true, onProgress: progress
+            )
+        }
+    }
+
+    @discardableResult
+    public func enqueueConversion(to format: ArchiveFormat, outputURL: URL) -> UUID {
+        guard let snapshot else { return UUID() }
+        let source = snapshot.url
+        let password = snapshot.isEncrypted ? sessionPassword?.reveal() : nil
+        return enqueueOperation(kind: .convert, title: outputURL.lastPathComponent) { [weak self] progress in
+            guard let self else { throw CancellationError() }
+            let result = try await self.engine.convertArchive(
+                at: source, to: format, outputURL: outputURL, password: password,
+                creationOptions: .default, onProgress: progress
+            )
+            self.lastSuccessMessage = "已转换为 \(result.outputURLs.map(\.lastPathComponent).joined(separator: "、"))"
+            self.reveal(result.outputURLs[0])
         }
     }
 
@@ -432,7 +571,7 @@ public final class AppModel: ObservableObject {
 
     public func testCurrentArchive() {
         guard let snapshot else { return }
-        enqueueTest(at: snapshot.url, password: snapshot.isEncrypted ? sessionPassword : nil)
+        enqueueTest(at: snapshot.url, password: snapshot.isEncrypted ? sessionPassword?.reveal() : nil)
     }
 
     public func checksumCurrentArchive() {
@@ -444,6 +583,35 @@ public final class AppModel: ObservableObject {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
+    /// 拖出解压：Finder 请求文件时才按需把单条释放到会话临时目录，不阻塞拖拽发起。
+    public func dragProvider(for entry: ArchiveEntry) -> NSItemProvider {
+        let provider = NSItemProvider()
+        let snapshot = self.snapshot
+        provider.registerFileRepresentation(
+            forTypeIdentifier: UTType.fileURL.identifier,
+            fileOptions: [],
+            visibility: .all
+        ) { completion in
+            let progress = Progress()
+            progress.totalUnitCount = 1
+            Task { @MainActor [weak self] in
+                guard let self, let snapshot else {
+                    completion(nil, false, ArchiveError.fileNotFound)
+                    return
+                }
+                do {
+                    let url = try await self.materializeEntry(entry, snapshot: snapshot)
+                    completion(url, false, nil)
+                } catch {
+                    completion(nil, false, error)
+                }
+                progress.completedUnitCount = 1
+            }
+            return progress
+        }
+        return provider
+    }
+
     public func preview(_ entry: ArchiveEntry) async {
         guard let snapshot else { return }
         let request = PreviewRequest(archiveURL: snapshot.url, entryID: entry.id)
@@ -453,13 +621,44 @@ public final class AppModel: ObservableObject {
         await previewStore.prepare(
             entry: entry,
             archiveURL: snapshot.url,
-            password: snapshot.isEncrypted ? sessionPassword : nil
+            password: snapshot.isEncrypted ? sessionPassword?.reveal() : nil
         )
     }
 
     public func clearPreview() {
         previewRequest = nil
         previewStore.cleanup()
+    }
+
+    /// 把归档内的嵌套压缩包释放到会话临时目录并逐层打开；退出或返回上层时清理。
+    public func openNestedArchive(_ entry: ArchiveEntry) async {
+        guard let snapshot, !entry.isDirectory else { return }
+        guard nestedArchives.count < 4 else {
+            errorMessage = L("嵌套归档最多支持 4 层")
+            return
+        }
+        do {
+            let url = try await materializeEntry(entry, snapshot: snapshot)
+            guard ArchiveFormat.detect(from: url) != nil else {
+                throw ArchiveError.unsupportedOperation("“\(entry.name)”不是受支持的归档格式")
+            }
+            nestedArchives.append(url)
+            open(url)
+        } catch is CancellationError {
+            return
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    public func backToParentArchive() {
+        guard let current = nestedArchives.popLast() else { return }
+        let directory = current.deletingLastPathComponent()
+        openedEntryURLs = openedEntryURLs.filter { $0.value != current }
+        openedDirectories.remove(directory)
+        try? FileManager.default.removeItem(at: directory)
+        guard let parent = nestedArchives.last ?? rootArchiveURL else { return }
+        open(parent)
     }
 
     /// 双击/菜单：把归档内单个文件释放到会话临时目录后用系统默认应用打开。
@@ -510,7 +709,7 @@ public final class AppModel: ObservableObject {
     private func materializeEntry(_ entry: ArchiveEntry, snapshot: ArchiveSnapshot) async throws -> URL {
         let maximumSize: UInt64 = 1024 * 1024 * 1024
         guard entry.size <= maximumSize else {
-            throw ArchiveError.unsupportedOperation("文件超过 1 GiB 打开限制，请解压后打开")
+            throw ArchiveError.unsupportedOperation(L("文件超过 1 GiB 打开限制，请解压后打开"))
         }
 
         let root = FileManager.default.temporaryDirectory
@@ -531,7 +730,7 @@ public final class AppModel: ObservableObject {
             try await engine.extractEntry(
                 entry,
                 from: snapshot.url,
-                password: snapshot.isEncrypted ? sessionPassword : nil,
+                password: snapshot.isEncrypted ? sessionPassword?.reveal() : nil,
                 to: destination,
                 maximumSize: maximumSize
             )
@@ -560,14 +759,19 @@ public final class AppModel: ObservableObject {
         openedEntryURLs.removeAll()
     }
 
-    private var sessionPassword: String?
+    private var sessionPassword: SecurePassword?
 
     private struct PreviewRequest: Equatable {
         let archiveURL: URL
         let entryID: String
     }
 
-    private func loadArchive(at url: URL, password: String?, generation: UUID) async {
+    private func loadArchive(
+        at url: URL,
+        password: String?,
+        generation: UUID,
+        tryCachedPasswords: Bool = false
+    ) async {
         isLoading = true
         if password == nil {
             needsPassword = false
@@ -578,29 +782,58 @@ public final class AppModel: ObservableObject {
             if generation == openGeneration { isLoading = false }
         }
 
+        guard let format = ArchiveFormat.detect(from: url) else {
+            errorMessage = ArchiveError.unsupportedFormat.localizedDescription
+            return
+        }
+
+        // 先用会话密码库自动尝试：同归档最近密码优先，失败则清理该条目并尝试其余缓存密码。
+        if password == nil && tryCachedPasswords {
+            for candidate in passwordStore.candidates(for: url) {
+                guard generation == openGeneration else { return }
+                let plaintext = candidate.reveal()
+                do {
+                    let listing = try await engine.listArchive(
+                        at: url, password: plaintext, encoding: settings.filenameEncoding
+                    )
+                    guard generation == openGeneration else { return }
+                    commitLoaded(listing, url: url, format: format, securePassword: candidate)
+                    return
+                } catch is CancellationError {
+                    return
+                } catch let error as ArchiveError where error == .incorrectPassword {
+                    passwordStore.forget(candidate, for: url)
+                    continue
+                } catch {
+                    // 其他读取错误走常规流程统一提示，不消耗缓存密码。
+                    break
+                }
+            }
+        }
+
         do {
-            guard let format = ArchiveFormat.detect(from: url) else { throw ArchiveError.unsupportedFormat }
-            let entries = try await engine.listArchive(at: url, password: password)
+            let listing = try await engine.listArchive(at: url, password: password, encoding: settings.filenameEncoding)
             guard generation == openGeneration else { return }
-            if password == nil, entries.contains(where: \.isEncrypted) {
+            if password == nil, listing.entries.contains(where: \.isEncrypted) {
+                sessionPassword?.zeroize()
                 sessionPassword = nil
                 needsPassword = true
                 passwordError = nil
                 pendingArchiveURL = url
                 return
             }
-            sessionPassword = password
-            needsPassword = false
-            passwordError = nil
-            snapshot = ArchiveSnapshot(url: url, format: format, entries: entries)
-            pendingArchiveURL = url
-            addRecent(url)
+            let secure: SecurePassword? = password.map {
+                let value = SecurePassword($0)
+                passwordStore.remember(value, for: url)
+                return value
+            }
+            commitLoaded(listing, url: url, format: format, securePassword: secure)
         } catch is CancellationError {
             return
         } catch let error as ArchiveError {
             guard generation == openGeneration else { return }
             if error == .incorrectPassword {
-                passwordError = "密码不正确，请重试。"
+                passwordError = L("密码不正确，请重试。")
                 needsPassword = true
             } else if error == .passwordRequired {
                 passwordError = nil
@@ -614,6 +847,22 @@ public final class AppModel: ObservableObject {
             needsPassword = false
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func commitLoaded(
+        _ listing: ArchiveListing,
+        url: URL,
+        format: ArchiveFormat,
+        securePassword: SecurePassword?
+    ) {
+        sessionPassword?.zeroize()
+        sessionPassword = securePassword
+        needsPassword = false
+        passwordError = nil
+        filenameEncoding = listing.encoding
+        snapshot = ArchiveSnapshot(url: url, format: format, entries: listing.entries, filenameEncoding: listing.encoding)
+        pendingArchiveURL = url
+        addRecent(url)
     }
 
     private func addRecent(_ url: URL) {

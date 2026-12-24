@@ -3,8 +3,8 @@ import Foundation
 import ArchiveCore
 
 public actor SevenZipEngine: ArchiveEngine {
-    private let executableURL: URL
-    private let processRunner = ProcessRunner()
+    let executableURL: URL
+    let processRunner = ProcessRunner()
     private let checksumService = ArchiveChecksumService()
 
     public init(executableURL: URL? = nil) {
@@ -24,36 +24,59 @@ public actor SevenZipEngine: ArchiveEngine {
     }
 
     public func listArchive(at url: URL, password: String?) async throws -> [ArchiveEntry] {
+        try await listArchive(at: url, password: password, encoding: .auto).entries
+    }
+
+    public func listArchive(
+        at url: URL,
+        password: String?,
+        encoding: ArchiveFilenameEncoding
+    ) async throws -> ArchiveListing {
+        let resolvedURL = try Self.resolveVolumeSet(for: url)
         // 复合 tar 必须先物化出内层 tar，否则 7zz 只会列出中间的 .tar 文件。
-        if ArchiveFormat.isCompoundTar(at: url) {
-            let payloadURL = try await materializeCompoundTar(at: url)
+        if ArchiveFormat.isCompoundTar(at: resolvedURL) {
+            let payloadURL = try await materializeCompoundTar(at: resolvedURL)
             defer { try? FileManager.default.removeItem(at: payloadURL.deletingLastPathComponent()) }
-            return try await listArchive(at: payloadURL, password: password)
+            return try await listArchive(at: payloadURL, password: password, encoding: encoding)
         }
 
-        let arguments = ["l", "-slt", "-ba", "-sccUTF-8", "--", url.path]
+        let arguments = ["l", "-slt", "-ba", "-sccUTF-8", "--", resolvedURL.path]
+        // 流式消费 stdout，避免大归档先在内存里攒出整份 -slt 文本再二次切分。
+        let parser = ArchiveListParser.StreamParser(encoding: encoding)
         let result = try await processRunner.run(
             executableURL: executableURL,
             arguments: arguments,
-            standardInput: Self.passwordInput(password)
+            standardInput: Self.passwordInput(password),
+            captureStandardOutput: false,
+            onStandardOutput: { data in
+                parser.consume(data)
+                return true
+            }
         )
         try Task.checkCancellation()
         guard result.exitCode == 0 else { throw Self.mapFailure(result) }
-        var entries: [ArchiveEntry]
+        var listing: ArchiveListing
         do {
-            entries = try ArchiveListParser.parse(result.standardOutputText)
+            listing = try parser.finish()
         } catch ArchiveError.emptyArchive {
             // bzip2/xz 单流格式没有条目头，7zz 的 -slt 列表为空；
             // 解压产物名与归档名一致，据此合成唯一条目，保持浏览/解压视图一致。
-            guard let format = ArchiveFormat.detect(from: url), format.isSingleStream else {
+            guard let format = ArchiveFormat.detect(from: resolvedURL), format.isSingleStream else {
                 throw ArchiveError.emptyArchive
             }
-            let name = url.deletingPathExtension().lastPathComponent
+            let name = resolvedURL.deletingPathExtension().lastPathComponent
             guard !name.isEmpty else { throw ArchiveError.emptyArchive }
-            entries = [ArchiveEntry(path: name, isDirectory: false, size: 0)]
+            listing = ArchiveListing(entries: [ArchiveEntry(path: name, isDirectory: false, size: 0)], encoding: encoding)
         }
-        try ArchivePathValidator.validate(entries)
-        return entries
+        try ArchivePathValidator.validate(listing.entries)
+        return listing
+    }
+
+    /// 把任意分卷归一到首卷/主卷，并在卷组不完整时明确报出缺失卷。
+    static func resolveVolumeSet(for url: URL) throws -> URL {
+        guard let set = ArchiveVolumeSet.detect(for: url), set.isVolumeSet else { return url }
+        guard set.missingVolumes.isEmpty else { throw ArchiveError.missingVolumes(set.missingVolumes) }
+        return set.archiveURL
     }
 
     public func extractEntry(_ entry: ArchiveEntry, from archiveURL: URL, password: String?, to destinationURL: URL, maximumSize: UInt64) async throws {
@@ -61,9 +84,10 @@ public actor SevenZipEngine: ArchiveEngine {
         guard !entry.isSymbolicLink else {
             throw ArchiveError.unsupportedOperation("链接条目无法单独打开，请解压归档后使用")
         }
+        let resolvedURL = try Self.resolveVolumeSet(for: archiveURL)
         // 复合 tar 中真正要预览的条目位于内层 tar，先展开外层再取文件。
-        if ArchiveFormat.isCompoundTar(at: archiveURL) {
-            let payloadURL = try await materializeCompoundTar(at: archiveURL)
+        if ArchiveFormat.isCompoundTar(at: resolvedURL) {
+            let payloadURL = try await materializeCompoundTar(at: resolvedURL)
             defer { try? FileManager.default.removeItem(at: payloadURL.deletingLastPathComponent()) }
             return try await extractEntry(entry, from: payloadURL, password: password, to: destinationURL, maximumSize: maximumSize)
         }
@@ -71,9 +95,9 @@ public actor SevenZipEngine: ArchiveEngine {
         try FileManager.default.createDirectory(at: destinationURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let writer = try PreviewFileWriter(destinationURL: destinationURL, maximumSize: maximumSize)
         // 单流格式只有一个流，传条目名会让 gzip 的 -so 输出为空。
-        let isSingleStream = ArchiveFormat.detect(from: archiveURL)?.isSingleStream == true
-        var arguments = ["x", "-so", "-spd", "--", archiveURL.path]
-        if !isSingleStream { arguments.append(entry.path) }
+        let isSingleStream = ArchiveFormat.detect(from: resolvedURL)?.isSingleStream == true
+        var arguments = ["x", "-so", "-spd", "--", resolvedURL.path]
+        if !isSingleStream { arguments.append(entry.enginePath) }
         let result = try await processRunner.run(
             executableURL: executableURL,
             arguments: arguments,
@@ -97,14 +121,57 @@ public actor SevenZipEngine: ArchiveEngine {
         options: ArchiveExtractionOptions,
         onProgress: ArchiveProgressHandler?
     ) async throws {
+        try await performExtraction(
+            from: archiveURL,
+            password: password,
+            to: destinationURL,
+            paths: [],
+            options: options,
+            onProgress: onProgress
+        )
+    }
+
+    public func extractSelected(
+        from archiveURL: URL,
+        password: String?,
+        to destinationURL: URL,
+        paths: [String],
+        options: ArchiveExtractionOptions,
+        onProgress: ArchiveProgressHandler?
+    ) async throws {
+        guard !paths.isEmpty else {
+            try await extractAll(from: archiveURL, password: password, to: destinationURL, options: options, onProgress: onProgress)
+            return
+        }
+        let normalized = try paths.map { try ArchivePathValidator.normalizedArchivePath($0) }
+        try await performExtraction(
+            from: archiveURL,
+            password: password,
+            to: destinationURL,
+            paths: normalized,
+            options: options,
+            onProgress: onProgress
+        )
+    }
+
+    private func performExtraction(
+        from archiveURL: URL,
+        password: String?,
+        to destinationURL: URL,
+        paths: [String],
+        options: ArchiveExtractionOptions,
+        onProgress: ArchiveProgressHandler?
+    ) async throws {
+        let resolvedURL = try Self.resolveVolumeSet(for: archiveURL)
         // 复合 tar 先解外层压缩流，再让内层 tar 直接解到目标目录，避免留下中间的 .tar。
-        if ArchiveFormat.isCompoundTar(at: archiveURL) {
-            let payloadURL = try await materializeCompoundTar(at: archiveURL)
+        if ArchiveFormat.isCompoundTar(at: resolvedURL) {
+            let payloadURL = try await materializeCompoundTar(at: resolvedURL)
             defer { try? FileManager.default.removeItem(at: payloadURL.deletingLastPathComponent()) }
-            try await extractAll(
+            try await performExtraction(
                 from: payloadURL,
                 password: password,
                 to: destinationURL,
+                paths: paths,
                 options: options,
                 onProgress: onProgress
             )
@@ -114,7 +181,8 @@ public actor SevenZipEngine: ArchiveEngine {
         try FileManager.default.createDirectory(at: destinationURL, withIntermediateDirectories: true)
         let estimator = ArchiveProgressEstimator()
         let parser = SevenZipProgressParser()
-        let arguments = ["x", "-y", "-bsp1", "-bso1", "-o\(destinationURL.path)", "--", archiveURL.path]
+        var arguments = ["x", "-y", "-bsp1", "-bso1", "-o\(destinationURL.path)", "--", resolvedURL.path]
+        arguments.append(contentsOf: paths)
         let result = try await processRunner.run(
             executableURL: executableURL,
             arguments: arguments,
@@ -127,15 +195,51 @@ public actor SevenZipEngine: ArchiveEngine {
             }
         )
         try Task.checkCancellation()
-        guard result.exitCode == 0 else { throw Self.mapFailure(result) }
+        if result.exitCode != 0 {
+            if options.keepBroken, let partial = try Self.applySalvage(result, to: destinationURL) {
+                throw partial
+            }
+            throw Self.mapFailure(result)
+        }
         try ArchivePathValidator.validateExtractedTree(at: destinationURL)
         onProgress?(estimator.finish())
+    }
+
+    /// 抢救模式：7zz 遇到坏条目仍会解出其余文件（退出码 2、stderr 含 `ERROR: Data Error : <path>`）。
+    /// 删除失败条目的半成品，把可用文件保留给上层继续清洗与落盘。
+    private static func applySalvage(_ result: ProcessResult, to destinationURL: URL) throws -> ArchiveError? {
+        let stderr = result.standardErrorText
+        let stdout = result.standardOutputText
+        guard stderr.localizedCaseInsensitiveContains("error:") || stdout.localizedCaseInsensitiveContains("sub items errors") else {
+            return nil
+        }
+        var failedPaths: [String] = []
+        for line in (stderr + "\n" + stdout).components(separatedBy: .newlines) {
+            guard let range = line.range(of: " : ", options: .backwards) else { continue }
+            let candidate = String(line[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let prefix = line[..<range.lowerBound].lowercased()
+            guard prefix.contains("error") || prefix.contains("warning"),
+                  !candidate.isEmpty, !candidate.contains(":"), !candidate.hasPrefix("/") else { continue }
+            guard let normalized = try? ArchivePathValidator.normalizedArchivePath(candidate) else { continue }
+            failedPaths.append(normalized)
+            let partialURL = destinationURL.appendingPathComponent(normalized)
+            if (try? partialURL.checkResourceIsReachable()) == true {
+                try? FileManager.default.removeItem(at: partialURL)
+            }
+        }
+        guard Self.hasExtractedContent(at: destinationURL) else { return nil }
+        return .partiallyCorrupted(failedPaths: failedPaths)
+    }
+
+    private static func hasExtractedContent(at directory: URL) -> Bool {
+        guard let contents = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return false }
+        return contents.contains { !$0.hasPrefix(".") }
     }
 
     /// 把复合 tar（.tar.gz/.tgz 等）的外层压缩流解到临时 tar 文件。
     /// 7zz 的 `x` 对这类归档只解一层，后续用返回的内层 tar 继续列表或解压。
     /// 调用方负责删除返回文件所在的父目录。
-    private func materializeCompoundTar(at archiveURL: URL) async throws -> URL {
+    func materializeCompoundTar(at archiveURL: URL) async throws -> URL {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("Juanshu-Compound-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -338,9 +442,10 @@ public actor SevenZipEngine: ArchiveEngine {
     }
 
     public func testArchive(at url: URL, password: String?, onProgress: ArchiveProgressHandler?) async throws {
+        let resolvedURL = try Self.resolveVolumeSet(for: url)
         let estimator = ArchiveProgressEstimator()
         let parser = SevenZipProgressParser()
-        let arguments = ["t", "-y", "-bsp1", "-bso1", "--", url.path]
+        let arguments = ["t", "-y", "-bsp1", "-bso1", "--", resolvedURL.path]
         let result = try await processRunner.run(
             executableURL: executableURL,
             arguments: arguments,
@@ -579,12 +684,12 @@ public actor SevenZipEngine: ArchiveEngine {
     /// 密码只经 stdin 送入 7zz 的交互提示，绝不拼进 argv（argv 对同机所有进程可见）。
     /// 读取类命令（l/x/t）不传 `-p`，7zz 遇到加密归档自行提示并从 stdin 读取；
     /// 创建命令传裸 `-p` 触发加密，密码同样从 stdin 读取。
-    private static func passwordInput(_ password: String?) -> Data? {
+    static func passwordInput(_ password: String?) -> Data? {
         guard let password, !password.isEmpty else { return nil }
         return Data((password + "\n").utf8)
     }
 
-    private static func mapFailure(_ result: ProcessResult) -> ArchiveError {
+    static func mapFailure(_ result: ProcessResult) -> ArchiveError {
         let message = (result.standardErrorText + "\n" + result.standardOutputText).lowercased()
         if message.contains("break signaled") {
             return .passwordRequired

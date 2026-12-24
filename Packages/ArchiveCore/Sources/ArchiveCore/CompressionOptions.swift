@@ -108,15 +108,19 @@ public struct ArchiveExtractionOptions: Sendable, Hashable {
     public var skipEmptyDirectories: Bool
     public var flattenDirectories: Bool
     public var windowsSafeNames: Bool
+    /// 抢救模式：归档部分损坏时保留已成功解压的文件，并报告失败的条目。
+    public var keepBroken: Bool
 
     public init(
         skipEmptyDirectories: Bool = false,
         flattenDirectories: Bool = false,
-        windowsSafeNames: Bool = false
+        windowsSafeNames: Bool = false,
+        keepBroken: Bool = false
     ) {
         self.skipEmptyDirectories = skipEmptyDirectories
         self.flattenDirectories = flattenDirectories
         self.windowsSafeNames = windowsSafeNames
+        self.keepBroken = keepBroken
     }
 
     public static let `default` = ArchiveExtractionOptions()

@@ -197,10 +197,23 @@ enum JuanshuAutomationSupport {
         (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
     }
 
-    static func list(at url: URL, password: String? = nil) async throws -> [ArchiveEntry] {
+    static func filenameEncoding(named value: String?) throws -> ArchiveFilenameEncoding {
+        guard let value else { return .auto }
+        let needle = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let encoding = ArchiveFilenameEncoding.allCases.first(where: {
+            $0.rawValue.lowercased() == needle || $0.displayName.lowercased() == needle
+        }) else {
+            let available = ArchiveFilenameEncoding.allCases.map(\.rawValue).joined(separator: "、")
+            throw ArchiveError.unsupportedOperation("不支持的文件名编码“\(value)”；可用：\(available)")
+        }
+        return encoding
+    }
+
+    static func list(at url: URL, password: String? = nil, encoding: ArchiveFilenameEncoding = .auto) async throws -> [ArchiveEntry] {
         try await withSecurityScopes([url]) {
             try requireFile(at: url, label: "归档")
-            return try Self.normalizeDirectories(await SevenZipEngine().listArchive(at: url, password: password))
+            let listing = try await SevenZipEngine().listArchive(at: url, password: password, encoding: encoding)
+            return Self.normalizeDirectories(listing.entries)
         }
     }
 
@@ -224,7 +237,9 @@ enum JuanshuAutomationSupport {
         archiveURL: URL,
         password: String?,
         destinationDirectory: URL?,
-        options: ArchiveExtractionOptions
+        options: ArchiveExtractionOptions,
+        selectedPaths: [String] = [],
+        encoding: ArchiveFilenameEncoding = .auto
     ) async throws -> ExtractionResult {
         try await withSecurityScopes([archiveURL, destinationDirectory ?? archiveURL.deletingLastPathComponent()]) {
             try requireFile(at: archiveURL, label: "归档")
@@ -233,7 +248,17 @@ enum JuanshuAutomationSupport {
             // Canonicalize aliases such as /tmp so FileManager enumeration and moves use the same path representation.
             let destination = try canonicalFileURL(requestedDestination)
             let engine = SevenZipEngine()
-            let entries = try Self.normalizeDirectories(await engine.listArchive(at: archiveURL, password: password))
+            let listing = try await engine.listArchive(at: archiveURL, password: password, encoding: encoding)
+            let entries = Self.normalizeDirectories(listing.entries)
+            var resolvedPaths: [String]? = nil
+            if !selectedPaths.isEmpty {
+                let wanted = Set(selectedPaths)
+                let matched = entries.filter { wanted.contains($0.path) || wanted.contains($0.enginePath) }
+                guard !matched.isEmpty else {
+                    throw ArchiveError.unsupportedOperation("归档中没有匹配的条目：\(selectedPaths.joined(separator: "、"))")
+                }
+                resolvedPaths = matched.map(\.enginePath)
+            }
             return try await ArchiveExtractor(engine: engine).extract(
                 archiveURL: archiveURL,
                 entries: entries,
@@ -241,6 +266,7 @@ enum JuanshuAutomationSupport {
                 destinationDirectory: destination,
                 collisionPolicy: .keepBoth,
                 options: options,
+                selectedPaths: resolvedPaths,
                 onProgress: nil
             )
         }
@@ -319,7 +345,9 @@ enum JuanshuAutomationSupport {
                 modifiedDate: entry.modifiedDate,
                 isEncrypted: entry.isEncrypted,
                 method: entry.method,
-                attributes: entry.attributes
+                attributes: entry.attributes,
+                rawPath: entry.rawPath,
+                crc32: entry.crc32
             )
         }
     }
@@ -364,6 +392,97 @@ enum JuanshuAutomationSupport {
             }
         }
         return lines.joined(separator: "\n")
+    }
+
+    static func grep(
+        at url: URL,
+        password: String?,
+        options: ArchiveGrepOptions
+    ) async throws -> ArchiveGrepResult {
+        try await withSecurityScopes([url]) {
+            try requireFile(at: url, label: "归档")
+            return try await SevenZipEngine().grep(at: url, password: password, options: options)
+        }
+    }
+
+    static func entryDigests(
+        at url: URL,
+        password: String? = nil,
+        includeSHA256: Bool = true
+    ) async throws -> [ArchiveEntryDigest] {
+        try await withSecurityScopes([url]) {
+            try requireFile(at: url, label: "归档")
+            return try await SevenZipEngine().entryDigests(at: url, password: password, includeSHA256: includeSHA256)
+        }
+    }
+
+    static func diff(
+        left: URL,
+        right: URL,
+        leftPassword: String? = nil,
+        rightPassword: String? = nil
+    ) async throws -> ArchiveDiffResult {
+        try await withSecurityScopes([left, right]) {
+            try requireFile(at: left, label: "左侧归档")
+            try requireFile(at: right, label: "右侧归档")
+            return try await SevenZipEngine().diffArchives(
+                left: left, right: right, leftPassword: leftPassword, rightPassword: rightPassword
+            )
+        }
+    }
+
+    static func convert(
+        at source: URL,
+        to format: ArchiveFormat,
+        output: URL,
+        password: String? = nil,
+        options: ArchiveCreationOptions = .default
+    ) async throws -> ArchiveConversionResult {
+        try await withSecurityScopes([source, output.deletingLastPathComponent()]) {
+            try requireFile(at: source, label: "源归档")
+            return try await SevenZipEngine().convertArchive(
+                at: source, to: format, outputURL: output, password: password, creationOptions: options
+            )
+        }
+    }
+
+    static func grepSummary(_ result: ArchiveGrepResult) -> String {
+        var lines = ["匹配 \(result.matches.count) 处（扫描 \(result.scannedEntries) 个文件）"]
+        for match in result.matches {
+            lines.append("\(match.entryPath):\(match.lineNumber):\(match.line)")
+        }
+        if result.truncated { lines.append("结果已截断（达到匹配数或扫描上限）") }
+        return lines.joined(separator: "\n")
+    }
+
+    static func entryDigestSummary(_ digests: [ArchiveEntryDigest]) -> String {
+        var lines = ["条目：\(digests.count) 个文件"]
+        for digest in digests {
+            var parts = [digest.path, formatBytes(digest.size)]
+            if let crc = digest.crc32 { parts.append("CRC32=\(crc.uppercased())") }
+            if let sha = digest.sha256 { parts.append("SHA256=\(sha.uppercased())") }
+            lines.append(parts.joined(separator: "\t"))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    static func diffSummary(_ result: ArchiveDiffResult) -> String {
+        var lines = ["新增 \(result.addedCount)，删除 \(result.removedCount)，修改 \(result.modifiedCount)，未变 \(result.unchangedCount)"]
+        for entry in result.entries where entry.change != .unchanged {
+            let label: String
+            switch entry.change {
+            case .added: label = "+"
+            case .removed: label = "-"
+            case .modified: label = "~"
+            case .unchanged: continue
+            }
+            lines.append("\(label)\t\(entry.path)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    static func conversionSummary(_ result: ArchiveConversionResult) -> String {
+        "已转换：\(result.sourceURL.path) → \(result.outputURLs.map(\.path).joined(separator: "、"))（\(result.entryCount) 个文件）"
     }
 
     static func formatBytes(_ count: UInt64) -> String {

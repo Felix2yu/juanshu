@@ -10,7 +10,7 @@ struct NewArchiveSheet: View {
     @State private var selectedPresetID = "zip-recommended"
     @State private var compressionLevel = 6
     @State private var inputURLs: [URL] = []
-    @State private var outputName = "新建归档"
+    @State private var outputName = L("新建归档")
     @State private var usePassword = false
     @State private var password = ""
     @State private var encryptHeaders = true
@@ -45,7 +45,7 @@ struct NewArchiveSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("新建归档").font(.title2.bold())
+                Text(L("新建归档")).font(.title2.bold())
                 Spacer()
                 if isInspecting { ProgressView().controlSize(.small) }
             }
@@ -55,7 +55,7 @@ struct NewArchiveSheet: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Picker("格式", selection: $format) {
+                    Picker(L("格式"), selection: $format) {
                         Text("ZIP").tag(ArchiveFormat.zip)
                         Text("TAR").tag(ArchiveFormat.tar)
                         Text("7z").tag(ArchiveFormat.sevenZip)
@@ -79,7 +79,7 @@ struct NewArchiveSheet: View {
 
                     inputSection
 
-                    TextField("归档名称", text: $outputName)
+                    TextField(L("归档名称"), text: $outputName)
                         .textFieldStyle(.roundedBorder)
 
                     if let capabilities {
@@ -89,10 +89,10 @@ struct NewArchiveSheet: View {
                     encryptionSection
                     filterSection
 
-                    Toggle("创建后测试完整性", isOn: $testAfterCreation)
+                    Toggle(L("创建后测试完整性"), isOn: $testAfterCreation)
 
                     if let manifest {
-                        LabeledContent("创建清单") {
+                        LabeledContent(L("创建清单")) {
                             VStack(alignment: .trailing, spacing: 2) {
                                 Text("包含 \(manifest.includedFileCount) 个文件 · \(ByteCountFormatter.string(fromByteCount: Int64(manifest.includedBytes), countStyle: .file))")
                                 if manifest.excludedFileCount > 0 {
@@ -104,7 +104,7 @@ struct NewArchiveSheet: View {
                     }
 
                     if format.isSingleStream {
-                        Label("\(format.displayName) 只能压缩一个文件，不支持文件夹与密码。", systemImage: "info.circle")
+                        Label("\(format.displayName) " + L("只能压缩一个文件，不支持文件夹与密码。"), systemImage: "info.circle")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -121,14 +121,14 @@ struct NewArchiveSheet: View {
 
             Divider()
             HStack {
-                Text("密码仅保留在本次会话内")
+                Text(L("密码仅保留在本次会话内"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("取消") { dismiss() }
+                Button(L("取消")) { dismiss() }
                 Button(action: create) {
                     if isCreating { ProgressView().controlSize(.small) }
-                    else { Text("选择位置并创建") }
+                    else { Text(L("选择位置并创建")) }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!canCreate)
@@ -144,11 +144,11 @@ struct NewArchiveSheet: View {
 
     private var presetPicker: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Picker("预设", selection: $selectedPresetID) {
+            Picker(L("预设"), selection: $selectedPresetID) {
                 ForEach(presets) { preset in
-                    Text(preset.displayName).tag(preset.id)
+                    Text(L(preset.displayName)).tag(preset.id)
                 }
-                Text("自定义").tag(CompressionPreset.custom.id)
+                Text(L("自定义")).tag(CompressionPreset.custom.id)
             }
             if let preset = presets.first(where: { $0.id == selectedPresetID }) {
                 Text(preset.detail).font(.caption).foregroundStyle(.secondary)
@@ -159,12 +159,12 @@ struct NewArchiveSheet: View {
     private var inputSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("包含的文件").font(.headline)
+                Text(L("包含的文件")).font(.headline)
                 Spacer()
-                Button("选择…") { inputURLs = FileDialogs.chooseInputs() }
+                Button(L("选择…")) { inputURLs = FileDialogs.chooseInputs() }
             }
             if inputURLs.isEmpty {
-                ContentUnavailableView("尚未选择文件", systemImage: "folder.badge.plus", description: Text("文件或文件夹都可以"))
+                ContentUnavailableView(L("尚未选择文件"), systemImage: "folder.badge.plus", description: Text(L("文件或文件夹都可以")))
                     .frame(height: 96)
             } else {
                 ScrollView {
@@ -194,7 +194,7 @@ struct NewArchiveSheet: View {
         if let range = caps.levelRange {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("压缩级别")
+                    Text(L("压缩级别"))
                     Slider(value: Binding(get: { Double(compressionLevel) }, set: {
                         compressionLevel = Int($0)
                         selectedPresetID = CompressionPreset.custom.id
@@ -208,10 +208,10 @@ struct NewArchiveSheet: View {
         }
 
         if caps.supportsSolid || caps.dictionaryOptions != nil || caps.supportsThreads || caps.supportsVolumes {
-            DisclosureGroup("高级选项") {
+            DisclosureGroup(L("高级选项")) {
                 VStack(alignment: .leading, spacing: 12) {
                     if caps.supportsSolid {
-                        Toggle("固实压缩", isOn: Binding(get: { solid }, set: {
+                        Toggle(L("固实压缩"), isOn: Binding(get: { solid }, set: {
                             solid = $0; selectedPresetID = CompressionPreset.custom.id
                         }))
                     }
@@ -226,8 +226,8 @@ struct NewArchiveSheet: View {
                     }
 
                     if caps.supportsThreads {
-                        Picker("线程", selection: $threadCount) {
-                            Text("自动").tag(0)
+                        Picker(L("线程"), selection: $threadCount) {
+                            Text(L("自动")).tag(0)
                             Text("1").tag(1)
                             Text("2").tag(2)
                             Text("4").tag(4)
@@ -237,8 +237,8 @@ struct NewArchiveSheet: View {
                     }
 
                     if caps.supportsVolumes {
-                        Picker("分卷大小", selection: $volumeSizeBytes) {
-                            Text("不分卷").tag(UInt64(0))
+                        Picker(L("分卷大小"), selection: $volumeSizeBytes) {
+                            Text(L("不分卷")).tag(UInt64(0))
                             Text("64 MiB").tag(UInt64(64 * 1024 * 1024))
                             Text("256 MiB").tag(UInt64(256 * 1024 * 1024))
                             Text("1 GiB").tag(UInt64(1024 * 1024 * 1024))
@@ -254,7 +254,7 @@ struct NewArchiveSheet: View {
 
     /// bzip2 的 -md 是块大小，其余是字典大小。
     private var dictionaryLabel: String {
-        format == .bzip2 ? "块大小" : "字典大小"
+        format == .bzip2 ? L("块大小") : L("字典大小")
     }
 
     private static func byteLabel(_ bytes: UInt64) -> String {
@@ -264,16 +264,16 @@ struct NewArchiveSheet: View {
 
     private var encryptionSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Toggle("使用密码加密", isOn: $usePassword)
+            Toggle(L("使用密码加密"), isOn: $usePassword)
                 .disabled(!supportsPassword)
             if usePassword && supportsPassword {
-                SecureField("密码", text: $password)
+                SecureField(L("密码"), text: $password)
                     .textFieldStyle(.roundedBorder)
                 if format == .sevenZip {
-                    Toggle("同时加密文件名", isOn: $encryptHeaders)
+                    Toggle(L("同时加密文件名"), isOn: $encryptHeaders)
                 }
             } else if !supportsPassword {
-                Text(format == .tar ? "TAR 不提供加密。" : "\(format.displayName) 不支持加密；需要加密请改用 ZIP 或 7z。")
+                Text(format == .tar ? L("TAR 不提供加密。") : "\(format.displayName) " + L("不支持加密；需要加密请改用 ZIP 或 7z。"))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -281,27 +281,27 @@ struct NewArchiveSheet: View {
 
     private var filterSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Toggle("自动排除 macOS / Windows 元数据与隐私文件", isOn: $excludeMetadata)
-            Text("包括 .DS_Store、._*、__MACOSX、Thumbs.db、desktop.ini、.Trashes 等。")
+            Toggle(L("自动排除 macOS / Windows 元数据与隐私文件"), isOn: $excludeMetadata)
+            Text(L("包括 .DS_Store、._*、__MACOSX、Thumbs.db、desktop.ini、.Trashes 等。"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
             ForEach(filterRules) { rule in
                 HStack(spacing: 8) {
-                    Picker("规则", selection: Binding(get: {
+                    Picker(L("规则"), selection: Binding(get: {
                         filterRules.firstIndex(where: { $0.id == rule.id }).map { filterRules[$0].kind } ?? rule.kind
                     }, set: { newKind in
                         guard let index = filterRules.firstIndex(where: { $0.id == rule.id }) else { return }
                         filterRules[index].kind = newKind
                     })) {
                         ForEach(ArchiveFilterRule.Kind.allCases) { kind in
-                            Text(kind.displayName).tag(kind)
+                            Text(L(kind.displayName)).tag(kind)
                         }
                     }
                     .labelsHidden()
                     .frame(width: 130)
 
-                    TextField(rule.kind.usesSize ? "字节，如 10485760 或 10 MiB" : rule.kind.usesDate ? "YYYY-MM-DD" : "匹配内容", text: Binding(get: {
+                    TextField(rule.kind.usesSize ? L("字节，如 10485760 或 10 MiB") : rule.kind.usesDate ? "YYYY-MM-DD" : L("匹配内容"), text: Binding(get: {
                         filterRules.first(where: { $0.id == rule.id })?.value ?? rule.value
                     }, set: { newValue in
                         guard let index = filterRules.firstIndex(where: { $0.id == rule.id }) else { return }
@@ -309,7 +309,7 @@ struct NewArchiveSheet: View {
                     }))
                     .textFieldStyle(.roundedBorder)
 
-                    Toggle("启用", isOn: Binding(get: {
+                    Toggle(L("启用"), isOn: Binding(get: {
                         filterRules.first(where: { $0.id == rule.id })?.isEnabled ?? rule.isEnabled
                     }, set: { newValue in
                         guard let index = filterRules.firstIndex(where: { $0.id == rule.id }) else { return }
@@ -322,13 +322,13 @@ struct NewArchiveSheet: View {
                         Image(systemName: "minus.circle")
                     }
                     .buttonStyle(.borderless)
-                    .accessibilityLabel("删除过滤规则")
+                    .accessibilityLabel(L("删除过滤规则"))
                 }
             }
 
-            Menu("添加排除规则") {
+            Menu(L("添加排除规则")) {
                 ForEach(ArchiveFilterRule.Kind.allCases) { kind in
-                    Button(kind.displayName) {
+                    Button(L(kind.displayName)) {
                         filterRules.append(ArchiveFilterRule(kind: kind))
                     }
                 }
@@ -384,7 +384,7 @@ struct NewArchiveSheet: View {
                 guard generation == inspectionGeneration else { return }
                 manifest = result
                 isInspecting = false
-                if result == nil { errorMessage = "无法读取所选文件，请检查权限或文件类型。" }
+                if result == nil { errorMessage = L("无法读取所选文件，请检查权限或文件类型。") }
             }
         }
     }

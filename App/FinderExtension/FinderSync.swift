@@ -5,7 +5,11 @@ import Foundation
 @MainActor
 final class FinderSync: FIFinderSync {
     nonisolated private static let archiveExtensions: Set<String> = [
-        "zip", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "7z", "rar"
+        "zip", "zipx", "tar", "ova", "gz", "gzip", "tgz", "bz2", "bzip2", "tbz2",
+        "xz", "txz", "zst", "zstd", "tzst", "7z", "rar", "r00", "z01", "lzma",
+        "cab", "a", "deb", "udeb", "lib", "rpm", "lzh", "lha", "iso", "dmg",
+        "xar", "pkg", "xip", "wim", "swm", "esd", "chm", "chi", "chq", "chw",
+        "cpio", "arj", "z", "msi", "msp", "msm", "ipa", "jar", "apk", "docx"
     ]
 
     override init() {
@@ -59,8 +63,28 @@ final class FinderSync: FIFinderSync {
         openItem.isEnabled = openableArchives.count == 1
         menu.addItem(openItem)
 
+        let smartExtractItem = NSMenuItem(
+            title: "智能解压到此处",
+            action: #selector(smartExtract(_:)),
+            keyEquivalent: ""
+        )
+        smartExtractItem.target = self
+        smartExtractItem.isEnabled = openableArchives.count == 1
+        menu.addItem(smartExtractItem)
+
+        menu.addItem(NSMenuItem.separator())
+
+        let zipItem = NSMenuItem(
+            title: "压缩为 ZIP",
+            action: #selector(createZip(_:)),
+            keyEquivalent: ""
+        )
+        zipItem.target = self
+        zipItem.isEnabled = !inputs.isEmpty
+        menu.addItem(zipItem)
+
         let createItem = NSMenuItem(
-            title: "用卷舒创建归档",
+            title: "用卷舒创建归档…",
             action: #selector(createArchive(_:)),
             keyEquivalent: ""
         )
@@ -74,6 +98,19 @@ final class FinderSync: FIFinderSync {
     private func openArchive(_ sender: Any?) {
         guard let archive = currentInputURLs().first(where: Self.isSupportedArchive) else { return }
         launch(action: nil, urls: [archive])
+    }
+
+    @objc
+    private func smartExtract(_ sender: Any?) {
+        guard let archive = currentInputURLs().first(where: Self.isSupportedArchive) else { return }
+        launch(action: "smart-extract", urls: [archive])
+    }
+
+    @objc
+    private func createZip(_ sender: Any?) {
+        let inputs = currentInputURLs()
+        guard !inputs.isEmpty else { return }
+        launch(action: "zip", urls: inputs)
     }
 
     @objc
@@ -112,6 +149,11 @@ final class FinderSync: FIFinderSync {
         guard url.isFileURL else { return false }
         let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey])
         if values?.isDirectory == true || values?.isRegularFile == false { return false }
-        return archiveExtensions.contains(url.pathExtension.lowercased())
+        let ext = url.pathExtension.lowercased()
+        if ext.count == 2 || ext.count == 3, ext.allSatisfy(\.isNumber) {
+            let base = url.deletingPathExtension()
+            return archiveExtensions.contains(base.pathExtension.lowercased())
+        }
+        return archiveExtensions.contains(ext)
     }
 }

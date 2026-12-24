@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import ArchiveCore
 
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
@@ -15,7 +16,7 @@ struct ContentView: View {
             if model.isLoading {
                 VStack(spacing: 12) {
                     ProgressView()
-                    Text("正在读取归档目录…")
+                    Text(L("正在读取归档目录…"))
                         .foregroundStyle(.secondary)
                 }
                 .padding(24)
@@ -27,7 +28,12 @@ struct ContentView: View {
             NewArchiveSheet(model: model, inputURLs: model.newArchiveInputURLs)
         }
         .sheet(isPresented: $model.showSettings) {
-            SettingsView(settings: model.settings) { model.showFinderGuide = true }
+            SettingsView(
+                settings: model.settings,
+                sessionPasswordCount: model.passwordStore.count,
+                onShowFinderGuide: { model.showFinderGuide = true },
+                onClearPasswords: { model.clearSessionPasswords() }
+            )
         }
         .sheet(isPresented: $model.showFinderGuide) {
             FinderGuideView()
@@ -44,8 +50,8 @@ struct ContentView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .alert("无法完成操作", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
-            Button("好") { model.errorMessage = nil }
+        .alert(L("无法完成操作"), isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
+            Button(L("好")) { model.errorMessage = nil }
         } message: {
             Text(model.errorMessage ?? "")
         }
@@ -85,7 +91,7 @@ struct OperationStatusView: View {
             ProgressView(value: operation.progress)
                 .frame(width: 110)
             VStack(alignment: .leading, spacing: 3) {
-                Text("\(operation.kind.displayName) · \(operation.title)")
+                Text("\(L(operation.kind.displayName)) · \(operation.title)")
                     .font(.callout.weight(.semibold))
                     .lineLimit(1)
                 HStack(spacing: 8) {
@@ -95,7 +101,7 @@ struct OperationStatusView: View {
                         Text("剩余 \(Duration.seconds(eta).formatted(.units(allowed: [.minutes, .seconds], width: .narrow)))")
                             .foregroundStyle(.secondary)
                     } else if operation.progress <= 0 {
-                        Text("正在估算…").foregroundStyle(.secondary)
+                        Text(L("正在估算…")).foregroundStyle(.secondary)
                     }
                     if waitingCount > 0 {
                         Text("队列中还有 \(waitingCount) 项").foregroundStyle(.secondary)
@@ -105,7 +111,7 @@ struct OperationStatusView: View {
                 .foregroundStyle(.secondary)
             }
             Spacer()
-            Button("取消", action: onCancel)
+            Button(L("取消"), action: onCancel)
         }
         .padding(14)
         .frame(maxWidth: 620)
@@ -127,30 +133,30 @@ struct WelcomeView: View {
                     .foregroundStyle(.tint)
 
                 VStack(spacing: 8) {
-                    Text("卷舒")
+                    Text(L("卷舒"))
                         .font(.system(size: 34, weight: .semibold, design: .rounded))
-                    Text("先看清内容，再决定如何解压")
+                    Text(L("先看清内容，再决定如何解压"))
                         .font(.title3)
                         .foregroundStyle(.secondary)
                 }
 
                 HStack(spacing: 12) {
                     Button(action: openArchive) {
-                        Label("选择归档…", systemImage: "folder")
+                        Label(L("选择归档…"), systemImage: "folder")
                     }
                     .controlSize(.large)
                     Button(action: { model.showNewArchive = true }) {
-                        Label("新建归档…", systemImage: "plus")
+                        Label(L("新建归档…"), systemImage: "plus")
                     }
                     .controlSize(.large)
                     Button(action: { model.showSettings = true }) {
-                        Label("设置", systemImage: "gearshape")
+                        Label(L("设置"), systemImage: "gearshape")
                     }
                     .controlSize(.large)
                 }
                 .padding(.top, 8)
 
-                Text("或将 ZIP、TAR、7z、RAR 文件拖到这里")
+                Text(L("或将 ZIP、TAR、7z、RAR 文件拖到这里"))
                     .font(.callout)
                     .foregroundStyle(.tertiary)
             }
@@ -165,7 +171,7 @@ struct WelcomeView: View {
 
             if !model.recentURLs.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("最近打开")
+                    Text(L("最近打开"))
                         .font(.headline)
                         .foregroundStyle(.secondary)
                     ForEach(Array(model.recentURLs.prefix(4).enumerated()), id: \.element) { _, url in
@@ -200,10 +206,28 @@ struct WelcomeView: View {
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        guard let provider = providers.first else { return false }
-        provider.loadObject(ofClass: URL.self) { url, _ in
-            if let url {
-                Task { @MainActor in model.open(url) }
+        guard !providers.isEmpty else { return false }
+        let group = DispatchGroup()
+        var dropped: [URL] = []
+        let lock = NSLock()
+        for provider in providers {
+            group.enter()
+            provider.loadObject(ofClass: URL.self) { url, _ in
+                if let url {
+                    lock.lock()
+                    dropped.append(url)
+                    lock.unlock()
+                }
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) {
+            guard !dropped.isEmpty else { return }
+            if dropped.allSatisfy({ ArchiveFormat.detect(from: $0) != nil }) {
+                NSApp.delegate?.application(NSApp, open: dropped)
+            } else {
+                model.newArchiveInputURLs = dropped
+                model.showNewArchive = true
             }
         }
         return true
@@ -221,13 +245,13 @@ struct PasswordPromptView: View {
                 .font(.system(size: 36))
                 .foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 6) {
-                Text("此归档需要密码")
+                Text(L("此归档需要密码"))
                     .font(.title2.bold())
                 Text(model.pendingArchiveURL?.lastPathComponent ?? "")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
-            SecureField("密码", text: $password)
+            SecureField(L("密码"), text: $password)
                 .textFieldStyle(.roundedBorder)
                 .focused($isFocused)
             if let passwordError = model.passwordError {
@@ -235,15 +259,19 @@ struct PasswordPromptView: View {
                     .font(.callout)
                     .foregroundStyle(.red)
             }
-            Text("密码仅保留在本次会话内，不会写入磁盘或日志。")
+            Text(L("密码仅保留在本次会话内，不会写入磁盘或日志。"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
             HStack {
                 Spacer()
-                Button("取消") { model.cancelPasswordPrompt() }
-                Button("打开") {
-                    model.retryWithPassword(password)
-                    password = ""
+                Button(L("取消")) {
+                    clearField()
+                    model.cancelPasswordPrompt()
+                }
+                Button(L("打开")) {
+                    let entered = password
+                    clearField()
+                    model.retryWithPassword(entered)
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(password.isEmpty)
@@ -252,5 +280,13 @@ struct PasswordPromptView: View {
         .padding(24)
         .frame(width: 420)
         .onAppear { isFocused = true }
+        .onDisappear { clearField() }
+    }
+
+    private func clearField() {
+        password.withUTF8 { buffer in
+            for index in buffer.indices { buffer[index] = 0 }
+        }
+        password = ""
     }
 }

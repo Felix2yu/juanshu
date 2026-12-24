@@ -9,22 +9,67 @@ struct SettingsView: View {
     @State private var associationFailed = false
     @State private var isAssociating = false
     private let onShowFinderGuide: () -> Void
+    private let onClearPasswords: () -> Void
+    private let sessionPasswordCount: Int
     @Environment(\.dismiss) private var dismiss
 
-    init(settings: AppSettings, onShowFinderGuide: @escaping () -> Void) {
+    init(
+        settings: AppSettings,
+        sessionPasswordCount: Int = 0,
+        onShowFinderGuide: @escaping () -> Void,
+        onClearPasswords: @escaping () -> Void = {}
+    ) {
         self._settings = ObservedObject(wrappedValue: settings)
+        self.sessionPasswordCount = sessionPasswordCount
         self.onShowFinderGuide = onShowFinderGuide
+        self.onClearPasswords = onClearPasswords
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("设置")
+            Text(L("设置"))
                 .font(.title2.bold())
 
             Form {
-                LabeledContent("默认归档格式") {
+                LabeledContent(L("外观")) {
                     Menu {
-                        Picker("默认归档格式", selection: $settings.defaultFormat) {
+                        Picker(L("外观"), selection: $settings.appearance) {
+                            ForEach(AppSettings.Appearance.allCases) { appearance in
+                                Text(L(appearance.displayName)).tag(appearance)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.inline)
+                    } label: {
+                        settingsMenuLabel {
+                            Text(L(settings.appearance.displayName))
+                        }
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+
+                LabeledContent(L("界面语言")) {
+                    Menu {
+                        Picker(L("界面语言"), selection: $settings.language) {
+                            ForEach(AppLanguage.allCases) { language in
+                                Text(L(language.displayName)).tag(language)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.inline)
+                    } label: {
+                        settingsMenuLabel {
+                            Text(L(settings.language.displayName))
+                        }
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+
+                LabeledContent(L("默认归档格式")) {
+                    Menu {
+                        Picker(L("默认归档格式"), selection: $settings.defaultFormat) {
                             Text("ZIP").tag(ArchiveFormat.zip)
                             Text("TAR").tag(ArchiveFormat.tar)
                             Text("7z").tag(ArchiveFormat.sevenZip)
@@ -36,16 +81,16 @@ struct SettingsView: View {
                         .pickerStyle(.inline)
                     } label: {
                         settingsMenuLabel {
-                            Text(settings.defaultFormat.displayName)
+                            Text(L(settings.defaultFormat.displayName))
                         }
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
                 }
 
-                LabeledContent("默认压缩级别") {
+                LabeledContent(L("默认压缩级别")) {
                     Menu {
-                        Picker("默认压缩级别", selection: $settings.compressionLevel) {
+                        Picker(L("默认压缩级别"), selection: $settings.compressionLevel) {
                             ForEach(0...9, id: \.self) { level in
                                 Text("\(level)").tag(level)
                             }
@@ -54,7 +99,7 @@ struct SettingsView: View {
                         .pickerStyle(.inline)
                     } label: {
                         settingsMenuLabel {
-                            Text(settings.defaultFormat == .tar ? "不适用" : "\(settings.compressionLevel)")
+                            Text(settings.defaultFormat == .tar ? L("不适用") : "\(settings.compressionLevel)")
                                 .monospacedDigit()
                         }
                     }
@@ -69,18 +114,18 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                LabeledContent("默认输出位置") {
+                LabeledContent(L("默认输出位置")) {
                     Menu {
-                        Picker("默认输出位置", selection: $settings.defaultDestination) {
+                        Picker(L("默认输出位置"), selection: $settings.defaultDestination) {
                             ForEach(AppSettings.DefaultDestination.allCases) { destination in
-                                Text(destination.displayName).tag(destination)
+                                Text(L(destination.displayName)).tag(destination)
                             }
                         }
                         .labelsHidden()
                         .pickerStyle(.inline)
                     } label: {
                         settingsMenuLabel {
-                            Text(settings.defaultDestination.displayName)
+                            Text(L(settings.defaultDestination.displayName))
                         }
                     }
                     .menuStyle(.borderlessButton)
@@ -88,11 +133,11 @@ struct SettingsView: View {
                 }
                 if settings.defaultDestination == .custom {
                     HStack {
-                        Text(settings.customDestination?.path ?? "尚未选择文件夹")
+                        Text(settings.customDestination?.path ?? L("尚未选择文件夹"))
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .foregroundStyle(.secondary)
-                        Button("选择…") {
+                        Button(L("选择…")) {
                             if let url = FileDialogs.chooseDestinationDirectory() {
                                 settings.customDestination = url
                             }
@@ -100,9 +145,27 @@ struct SettingsView: View {
                     }
                 }
 
-                LabeledContent("单文件预览上限") {
+                LabeledContent(L("文件名编码")) {
                     Menu {
-                        Picker("单文件预览上限", selection: $settings.maximumPreviewSize) {
+                        Picker(L("文件名编码"), selection: $settings.filenameEncoding) {
+                            ForEach(ArchiveFilenameEncoding.allCases) { encoding in
+                                Text(L(encoding.displayName)).tag(encoding)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.inline)
+                    } label: {
+                        settingsMenuLabel {
+                            Text(L(settings.filenameEncoding.displayName))
+                        }
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+
+                LabeledContent(L("单文件预览上限")) {
+                    Menu {
+                        Picker(L("单文件预览上限"), selection: $settings.maximumPreviewSize) {
                             Text("64 MiB").tag(64)
                             Text("128 MiB").tag(128)
                             Text("256 MiB").tag(256)
@@ -118,24 +181,42 @@ struct SettingsView: View {
                     .fixedSize()
                 }
 
-                Toggle("解压完成后在 Finder 中显示", isOn: $settings.revealAfterExtraction)
+                Toggle(L("解压完成后在 Finder 中显示"), isOn: $settings.revealAfterExtraction)
 
-                Section("Finder 打开方式") {
+                Section(L("会话密码")) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 10) {
+                            Text(sessionPasswordCount == 0
+                                 ? L("已记住") + " 0"
+                                 : L("已记住") + " \(sessionPasswordCount)")
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button(L("清空会话密码")) { onClearPasswords() }
+                                .disabled(sessionPasswordCount == 0)
+                        }
+                        Text(L("本次会话记住的密码仅保存在内存中，退出应用即清零。"))
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                Section(L("Finder 打开方式")) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("一键将 ZIP、TAR、Gzip、Bzip2、XZ、7z 和 RAR 的默认打开方式设为卷舒。")
+                        Text(L("一键将 ZIP、TAR、Gzip、Bzip2、XZ、7z 和 RAR 的默认打开方式设为卷舒。"))
                             .foregroundStyle(.secondary)
 
                         HStack(spacing: 12) {
-                            Button(isAssociating ? "正在设置…" : "一键设为卷舒打开", action: setAsDefaultHandler)
+                            Button(isAssociating ? L("正在设置…") : L("一键设为卷舒打开"), action: setAsDefaultHandler)
                                 .buttonStyle(.borderedProminent)
                                 .disabled(isAssociating)
                             if handlerService.allAssociated {
-                                Label("已关联全部格式", systemImage: "checkmark.circle.fill")
+                                Label(L("已关联全部格式"), systemImage: "checkmark.circle.fill")
                                     .foregroundStyle(.green)
                             }
                         }
 
-                        Text("支持扩展名：zip、tar、gz、tgz、bz2、tbz2、xz、txz、7z、rar")
+                        Text(L("支持扩展名：zip、tar、gz、tgz、bz2、tbz2、xz、txz、7z、rar"))
                             .font(.caption)
                             .foregroundStyle(.tertiary)
 
@@ -152,12 +233,12 @@ struct SettingsView: View {
             .onAppear { handlerService.refreshStatus() }
 
             HStack {
-                Button("查看 Finder 打开方式引导") {
+                Button(L("查看 Finder 打开方式引导")) {
                     dismiss()
                     onShowFinderGuide()
                 }
                 Spacer()
-                Button("完成") { dismiss() }
+                Button(L("完成")) { dismiss() }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
             }
@@ -192,7 +273,7 @@ struct SettingsView: View {
             do {
                 try await handlerService.setAsDefault()
                 associationFailed = false
-                associationMessage = "已将全部支持的归档格式设为默认用卷舒打开。"
+                associationMessage = L("已将全部支持的归档格式设为默认用卷舒打开。")
             } catch {
                 associationFailed = true
                 associationMessage = error.localizedDescription
@@ -203,12 +284,12 @@ struct SettingsView: View {
 
     private static func capabilitySummary(_ caps: FormatCapabilities) -> String {
         var parts: [String] = []
-        if caps.requiresSingleFile { parts.append("仅单个文件") }
-        if caps.supportsPassword { parts.append("支持加密") }
-        if caps.supportsSolid { parts.append("固实压缩") }
-        if caps.dictionaryOptions != nil { parts.append(caps.format == .bzip2 ? "可调块大小" : "可调字典") }
-        if caps.supportsVolumes { parts.append("支持分卷") }
-        return parts.isEmpty ? "纯打包，不压缩" : parts.joined(separator: " · ")
+        if caps.requiresSingleFile { parts.append(L("仅单个文件")) }
+        if caps.supportsPassword { parts.append(L("支持加密")) }
+        if caps.supportsSolid { parts.append(L("固实压缩")) }
+        if caps.dictionaryOptions != nil { parts.append(caps.format == .bzip2 ? L("可调块大小") : L("可调字典")) }
+        if caps.supportsVolumes { parts.append(L("支持分卷")) }
+        return parts.isEmpty ? L("纯打包，不压缩") : parts.joined(separator: " · ")
     }
 }
 
@@ -219,24 +300,24 @@ struct FinderGuideView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("让 Finder 双击直接打开卷舒")
+                Text(L("让 Finder 双击直接打开卷舒"))
                     .font(.title2.bold())
-                Text("这只更改你自己的“打开方式”偏好，卷舒不会静默修改系统设置。")
+                Text(L("这只更改你自己的“打开方式”偏好，卷舒不会静默修改系统设置。"))
                     .foregroundStyle(.secondary)
             }
 
-            guideStep(1, "在 Finder 中右键任意 ZIP、TAR、7z 或 RAR 文件，选择“显示简介”。")
-            guideStep(2, "展开“打开方式”，从列表中选择“卷舒”。")
-            guideStep(3, "点击“全部更改”。以后同类文件双击时会先进入卷舒预览，不会自动解压。")
+            guideStep(1, L("在 Finder 中右键任意 ZIP、TAR、7z 或 RAR 文件，选择“显示简介”。"))
+            guideStep(2, L("展开“打开方式”，从列表中选择“卷舒”。"))
+            guideStep(3, L("点击“全部更改”。以后同类文件双击时会先进入卷舒预览，不会自动解压。"))
 
-            Text("随时可以在文件的“显示简介”中改回其他应用。")
+            Text(L("随时可以在文件的“显示简介”中改回其他应用。"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
             HStack {
                 Spacer()
-                Button("以后再说") { model.completeFinderGuide() }
-                Button("知道了") { model.completeFinderGuide() }
+                Button(L("以后再说")) { model.completeFinderGuide() }
+                Button(L("知道了")) { model.completeFinderGuide() }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
             }

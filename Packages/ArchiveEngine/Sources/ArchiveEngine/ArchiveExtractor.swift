@@ -6,10 +6,15 @@ import ArchiveCore
 public struct ExtractionResult: Sendable {
     public let plan: ExtractionPlan
     public let finalURL: URL
+    /// 抢救模式下未能解压的条目；为空表示完整解压成功。
+    public let failedPaths: [String]
 
-    public init(plan: ExtractionPlan, finalURL: URL) {
+    public var isPartial: Bool { !failedPaths.isEmpty }
+
+    public init(plan: ExtractionPlan, finalURL: URL, failedPaths: [String] = []) {
         self.plan = plan
         self.finalURL = finalURL
+        self.failedPaths = failedPaths
     }
 }
 
@@ -32,16 +37,21 @@ public struct ArchiveExtractor: Sendable {
         destinationDirectory: URL? = nil,
         collisionPolicy: CollisionPolicy = .keepBoth,
         options: ArchiveExtractionOptions = .default,
+        selectedPaths: [String]? = nil,
         onProgress: ArchiveProgressHandler? = nil
     ) async throws -> ExtractionResult {
         try ArchivePathValidator.validate(entries)
+        let requestedPaths = selectedPaths.map { Set($0) }
+        let targetEntries = requestedPaths == nil ? entries : entries.filter { requestedPaths!.contains($0.enginePath) }
+        guard !targetEntries.isEmpty else { throw ArchiveError.emptyArchive }
+
         let plan = try ExtractionPlanner.plan(
             archiveURL: archiveURL,
-            entries: entries,
+            entries: targetEntries,
             destinationDirectory: destinationDirectory
         )
         Self.cleanupStaging(in: plan.destinationDirectory)
-        try checkAvailableSpace(for: entries, in: plan.destinationDirectory)
+        try checkAvailableSpace(for: targetEntries, in: plan.destinationDirectory)
 
         let fileManager = FileManager.default
         let stagingRoot = plan.destinationDirectory.appendingPathComponent(".JuanshuStaging", isDirectory: true)
@@ -53,14 +63,16 @@ public struct ArchiveExtractor: Sendable {
             Self.removeStagingRootIfEmpty(stagingRoot)
         }
 
-        try await extractWithMonitoring(
+        let failedPaths = try await extractWithMonitoring(
             from: archiveURL,
-            entries: entries,
+            paths: selectedPaths ?? [],
             password: password,
             to: stagingURL,
             options: options,
             onProgress: onProgress
         )
+        try ArchivePathValidator.validateExtractedTree(at: stagingURL)
+        try remapEncodedFilenames(in: stagingURL, entries: targetEntries)
         try ArchivePathValidator.validateExtractedTree(at: stagingURL)
         try removeMetadata(at: stagingURL)
         if options.flattenDirectories, plan.layout != .singleFile {
@@ -78,16 +90,19 @@ public struct ArchiveExtractor: Sendable {
         try sanitize(stagingURL)
         try ArchivePathValidator.validateExtractedTree(at: stagingURL)
 
+        // 包装目录布局会整体移动 staging 根，先把内部 .owner 标记删除，避免残留在交付目录里。
+        try? fileManager.removeItem(at: stagingURL.appendingPathComponent(".owner"))
+
         switch plan.layout {
         case .wrappedDirectory:
             let finalURL = ExtractionPlanner.uniqueURL(for: plan.targetURL)
             try fileManager.moveItem(at: stagingURL, to: finalURL)
-            return ExtractionResult(plan: plan, finalURL: finalURL)
+            return ExtractionResult(plan: plan, finalURL: finalURL, failedPaths: failedPaths)
         case .singleDirectory:
             let source = stagingURL.appendingPathComponent(plan.targetURL.lastPathComponent, isDirectory: true)
             let finalURL = ExtractionPlanner.uniqueURL(for: plan.targetURL)
             try fileManager.moveItem(at: source, to: finalURL)
-            return ExtractionResult(plan: plan, finalURL: finalURL)
+            return ExtractionResult(plan: plan, finalURL: finalURL, failedPaths: failedPaths)
         case .singleFile:
             let source = stagingURL.appendingPathComponent(plan.targetURL.lastPathComponent)
             let finalURL: URL
@@ -111,28 +126,39 @@ public struct ArchiveExtractor: Sendable {
                 finalURL = ExtractionPlanner.uniqueURL(for: plan.targetURL)
                 try fileManager.moveItem(at: source, to: finalURL)
             }
-            return ExtractionResult(plan: plan, finalURL: finalURL)
+            return ExtractionResult(plan: plan, finalURL: finalURL, failedPaths: failedPaths)
         }
     }
 
     private func extractWithMonitoring(
         from archiveURL: URL,
-        entries: [ArchiveEntry],
+        paths: [String],
         password: String?,
         to stagingURL: URL,
         options: ArchiveExtractionOptions,
         onProgress: ArchiveProgressHandler?
-    ) async throws {
+    ) async throws -> [String] {
         do {
             try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask {
-                    try await engine.extractAll(
-                        from: archiveURL,
-                        password: password,
-                        to: stagingURL,
-                        options: options,
-                        onProgress: onProgress
-                    )
+                    if paths.isEmpty {
+                        try await engine.extractAll(
+                            from: archiveURL,
+                            password: password,
+                            to: stagingURL,
+                            options: options,
+                            onProgress: onProgress
+                        )
+                    } else {
+                        try await engine.extractSelected(
+                            from: archiveURL,
+                            password: password,
+                            to: stagingURL,
+                            paths: paths,
+                            options: options,
+                            onProgress: onProgress
+                        )
+                    }
                 }
                 group.addTask {
                     while true {
@@ -153,9 +179,68 @@ public struct ArchiveExtractor: Sendable {
                 }
                 try Task.checkCancellation()
             }
+            return []
+        } catch ArchiveError.partiallyCorrupted(let failedPaths) {
+            try Task.checkCancellation()
+            return failedPaths
         } catch is CancellationError {
             throw ArchiveError.cancelled
         }
+    }
+
+    /// 非 UTF-8 文件名在 7zz 解压后仍以乱码字节落盘；按编码映射重命名成展示名。
+    /// 按深度升序先重命名父目录，子条目的路径前缀随已生效映射同步更新。
+    private func remapEncodedFilenames(in root: URL, entries: [ArchiveEntry]) throws {
+        var pairs: [String: String] = [:]
+        for entry in entries {
+            guard let rawPath = entry.rawPath, rawPath != entry.path else { continue }
+            pairs[rawPath] = entry.path
+            // 补齐未显式列出的中间目录，避免只重命名文件而留下乱码父目录。
+            let rawParts = rawPath.split(separator: "/").map(String.init)
+            let displayParts = entry.path.split(separator: "/").map(String.init)
+            guard rawParts.count == displayParts.count else { continue }
+            for index in 0..<(rawParts.count - 1) {
+                let raw = rawParts[0...index].joined(separator: "/")
+                let display = displayParts[0...index].joined(separator: "/")
+                if raw != display { pairs[raw] = display }
+            }
+        }
+        guard !pairs.isEmpty else { return }
+        let fileManager = FileManager.default
+        let ordered = pairs.keys.sorted { $0.split(separator: "/").count < $1.split(separator: "/").count }
+        var applied: [String: String] = [:]
+        for rawPath in ordered {
+            guard let displayPath = pairs[rawPath] else { continue }
+            let normalized = try ArchivePathValidator.normalizedArchivePath(displayPath)
+            let source = root.appendingPathComponent(Self.applyPrefixMap(rawPath, map: applied))
+            guard fileManager.fileExists(atPath: source.path) else { continue }
+            let destination = root.appendingPathComponent(normalized)
+            if source.path != destination.path {
+                guard !fileManager.fileExists(atPath: destination.path) else {
+                    throw ArchiveError.collision(normalized)
+                }
+                try fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fileManager.moveItem(at: source, to: destination)
+            }
+            applied[rawPath] = normalized
+        }
+        // 若补齐的空乱码目录仍残留（例如归档未列出该目录），清理掉。
+        for rawPath in ordered.reversed() where applied[rawPath] == nil {
+            let candidate = root.appendingPathComponent(Self.applyPrefixMap(rawPath, map: applied))
+            guard (try? fileManager.contentsOfDirectory(atPath: candidate.path).isEmpty) == true else { continue }
+            try? fileManager.removeItem(at: candidate)
+        }
+    }
+
+    private static func applyPrefixMap(_ path: String, map: [String: String]) -> String {
+        let parts = path.split(separator: "/").map(String.init)
+        var prefix = ""
+        var output: [String] = []
+        for part in parts {
+            prefix = prefix.isEmpty ? part : "\(prefix)/\(part)"
+            output.append(map[prefix].map { String($0.split(separator: "/").last ?? "") } ?? part)
+        }
+        return output.joined(separator: "/")
     }
 
     private func checkAvailableSpace(for entries: [ArchiveEntry], in directory: URL) throws {

@@ -2,24 +2,30 @@ import SwiftUI
 
 struct JuanshuApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var model = AppModel.shared
 
     var body: some Scene {
         Settings {
-            SettingsView(settings: model.settings) { model.showFinderGuide = true }
+            SettingsView(settings: AppSettings.shared, onShowFinderGuide: { appDelegate.showFinderGuide() })
         }
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("打开归档…") {
-                    if let url = FileDialogs.chooseArchive() { model.open(url) }
+                Button(L("打开归档…")) {
+                    appDelegate.openArchive()
                 }
                 .keyboardShortcut("o")
-                Button("新建归档…") { model.showNewArchive = true }
-                    .keyboardShortcut("n")
+                Button(L("新建归档…")) {
+                    appDelegate.showNewArchiveInKeyWindow()
+                }
+                .keyboardShortcut("n")
+                Button(L("新建窗口")) {
+                    _ = appDelegate.openNewWindow()
+                }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
                 Divider()
-                Button("关闭归档") { model.close() }
-                    .keyboardShortcut("w", modifiers: [.command, .option])
-                    .disabled(model.snapshot == nil)
+                Button(L("关闭归档")) {
+                    appDelegate.closeCurrentArchive()
+                }
+                .keyboardShortcut("w", modifiers: [.command, .option])
             }
         }
     }
