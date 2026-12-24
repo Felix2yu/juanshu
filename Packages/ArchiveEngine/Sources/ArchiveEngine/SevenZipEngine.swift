@@ -6,6 +6,7 @@ public actor SevenZipEngine: ArchiveEngine {
     let executableURL: URL
     let processRunner = ProcessRunner()
     private let checksumService = ArchiveChecksumService()
+    let filterEngine = StreamFilterEngine()
 
     public init(executableURL: URL? = nil) {
         if let executableURL {
@@ -32,6 +33,9 @@ public actor SevenZipEngine: ArchiveEngine {
         password: String?,
         encoding: ArchiveFilenameEncoding
     ) async throws -> ArchiveListing {
+        if StreamFilterEngine.context(for: url) != nil {
+            return try await filterEngine.listArchive(at: url, password: password, encoding: encoding)
+        }
         let resolvedURL = try Self.resolveVolumeSet(for: url)
         // 流式消费 stdout，避免大归档先在内存里攒出整份 -slt 文本再二次切分。
         let parser = ArchiveListParser.StreamParser(encoding: encoding)
@@ -89,6 +93,11 @@ public actor SevenZipEngine: ArchiveEngine {
     }
 
     public func extractEntry(_ entry: ArchiveEntry, from archiveURL: URL, password: String?, to destinationURL: URL, maximumSize: UInt64) async throws {
+        if StreamFilterEngine.context(for: archiveURL) != nil {
+            return try await filterEngine.extractEntry(
+                entry, from: archiveURL, password: password, to: destinationURL, maximumSize: maximumSize
+            )
+        }
         // 7zz 对链接条目只会输出目标字符串，单独打开没有意义；整包解压会保留链接。
         guard !entry.isSymbolicLink else {
             throw ArchiveError.unsupportedOperation("链接条目无法单独打开，请解压归档后使用")
@@ -175,6 +184,12 @@ public actor SevenZipEngine: ArchiveEngine {
         options: ArchiveExtractionOptions,
         onProgress: ArchiveProgressHandler?
     ) async throws {
+        if StreamFilterEngine.context(for: archiveURL) != nil {
+            return try await filterEngine.extractSelected(
+                from: archiveURL, password: password, to: destinationURL,
+                paths: paths, options: options, onProgress: onProgress
+            )
+        }
         let resolvedURL = try Self.resolveVolumeSet(for: archiveURL)
         try FileManager.default.createDirectory(at: destinationURL, withIntermediateDirectories: true)
         let estimator = ArchiveProgressEstimator()
@@ -317,6 +332,12 @@ public actor SevenZipEngine: ArchiveEngine {
         onProgress: ArchiveProgressHandler?
     ) async throws -> ArchiveCreationResult {
         guard format.isCreatable else { throw ArchiveError.unsupportedFormat }
+        if StreamFilterEngine.isCreationTarget(format: format, outputURL: outputURL) {
+            return try await filterEngine.createArchive(
+                format: format, inputURLs: inputURLs, outputURL: outputURL,
+                options: options, onProgress: onProgress
+            )
+        }
         guard !inputURLs.isEmpty else { throw ArchiveError.fileNotFound }
         let fileManager = FileManager.default
         let outputDirectory = outputURL.standardizedFileURL.deletingLastPathComponent()
@@ -374,7 +395,15 @@ public actor SevenZipEngine: ArchiveEngine {
         defer { try? fileManager.removeItem(at: temporaryURL) }
 
         let capabilities = format.capabilities
-        var arguments = ["a", "-t\(Self.sevenZipType(format))", "-y", "-bsp1", "-bso1"]
+        // gzip/bzip2/xz 的复合 tar 由 7zz 分两步完成：先打 tar 包到 staging，
+        // 再用对应压缩过滤器打成 .tar.gz/.tar.bz2/.tar.xz；7zz 的 -ttar 会覆盖输出扩展名推断，
+        // 单步调用只会产出未压缩 tar，无法被复合 tar 流水线读取。
+        let compoundFilter = ArchiveFormat.compoundTarFilter(at: outputURL)
+        let sevenZipCompoundTar = format == .tar && compoundFilter.map { !$0.usesStreamEngine } == true
+        if sevenZipCompoundTar, let password = options.password, !password.isEmpty {
+            throw ArchiveError.unsupportedOperation("复合 TAR 不支持密码；需要加密请改用 ZIP 或 7z。")
+        }
+        var arguments = ["a", "-t\(sevenZipCompoundTar ? "tar" : Self.sevenZipType(format))", "-y", "-bsp1", "-bso1"]
         if manifest.included.contains(where: \.isSymbolicLink) {
             // 7zz 默认把链接写成目标内容；-snl 才会按链接条目保存。
             guard !format.isSingleStream else {
@@ -407,7 +436,8 @@ public actor SevenZipEngine: ArchiveEngine {
         if capabilities?.supportsVolumes == true, options.volumeSizeBytes > 0 {
             arguments.append("-v\(options.volumeSizeBytes)b")
         }
-        arguments.append(temporaryURL.path)
+        let tarURL = stagingURL.appendingPathComponent("archive.tar")
+        arguments.append(sevenZipCompoundTar ? tarURL.path : temporaryURL.path)
         arguments.append("--")
         if format.isSingleStream {
             // 单流格式必须指向具体文件，不能用容器根目录名。
@@ -427,12 +457,33 @@ public actor SevenZipEngine: ArchiveEngine {
             currentDirectoryURL: payloadURL,
             onStandardOutput: { data in
                 let fraction = parser.consume(data)
-                if fraction > 0 { onProgress?(estimator.update(fraction)) }
+                if fraction > 0 { onProgress?(estimator.update(sevenZipCompoundTar ? fraction * 0.5 : fraction)) }
                 return true
             }
         )
         try Task.checkCancellation()
         guard result.exitCode == 0 else { throw Self.mapFailure(result) }
+
+        if sevenZipCompoundTar, let filter = compoundFilter {
+            let compressArguments = [
+                "a", "-t\(filter.rawValue)", "-y", "-bsp1", "-bso1",
+                "-mx=\(options.compressionLevel)",
+                temporaryURL.path, "--", tarURL.lastPathComponent
+            ]
+            let compressed = try await processRunner.run(
+                executableURL: executableURL,
+                arguments: compressArguments,
+                captureStandardOutput: false,
+                currentDirectoryURL: stagingURL,
+                onStandardOutput: { data in
+                    let fraction = parser.consume(data)
+                    if fraction > 0 { onProgress?(estimator.update(0.5 + fraction * 0.45)) }
+                    return true
+                }
+            )
+            try Task.checkCancellation()
+            guard compressed.exitCode == 0 else { throw Self.mapFailure(compressed) }
+        }
         onProgress?(estimator.update(0.95))
 
         let producedURLs = try Self.producedURLs(temporaryPrefix: temporaryURL.lastPathComponent, in: outputDirectory)
@@ -462,6 +513,9 @@ public actor SevenZipEngine: ArchiveEngine {
     }
 
     public func testArchive(at url: URL, password: String?, onProgress: ArchiveProgressHandler?) async throws {
+        if StreamFilterEngine.context(for: url) != nil {
+            return try await filterEngine.testArchive(at: url, password: password, onProgress: onProgress)
+        }
         let resolvedURL = try Self.resolveVolumeSet(for: url)
         let estimator = ArchiveProgressEstimator()
         let parser = SevenZipProgressParser()
@@ -525,6 +579,7 @@ public actor SevenZipEngine: ArchiveEngine {
         let values = try? archiveURL.resourceValues(forKeys: [.isRegularFileKey])
         guard values?.isRegularFile == true else { throw ArchiveError.fileNotFound }
         guard let format = ArchiveFormat.detect(from: archiveURL),
+              !ArchiveFormat.isCompoundTar(at: archiveURL),
               [ArchiveFormat.zip, .tar, .sevenZip].contains(format) else {
             throw ArchiveError.unsupportedOperation("只有 ZIP、TAR、7z 归档支持局部修改；其他格式请解压后重新创建。")
         }

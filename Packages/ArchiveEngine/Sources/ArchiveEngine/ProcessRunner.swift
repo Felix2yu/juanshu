@@ -86,7 +86,7 @@ public actor ProcessRunner {
         let capture = ProcessCapture()
 
         stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
-            let data = handle.availableData
+            let data = Self.readAvailableData(handle)
             if data.isEmpty {
                 handle.readabilityHandler = nil
                 capture.markStandardOutputFinished()
@@ -100,7 +100,7 @@ public actor ProcessRunner {
             }
         }
         stderrPipe.fileHandleForReading.readabilityHandler = { handle in
-            let data = handle.availableData
+            let data = Self.readAvailableData(handle)
             if data.isEmpty {
                 handle.readabilityHandler = nil
                 capture.markStandardErrorFinished()
@@ -203,7 +203,7 @@ public actor ProcessRunner {
         secondCapture.setOnFinished { coordinator.markDone() }
 
         firstStderr.fileHandleForReading.readabilityHandler = { handle in
-            let data = handle.availableData
+            let data = Self.readAvailableData(handle)
             if data.isEmpty {
                 handle.readabilityHandler = nil
                 firstCapture.markStandardErrorFinished()
@@ -212,7 +212,7 @@ public actor ProcessRunner {
             }
         }
         secondStdout.fileHandleForReading.readabilityHandler = { handle in
-            let data = handle.availableData
+            let data = Self.readAvailableData(handle)
             if data.isEmpty {
                 handle.readabilityHandler = nil
                 secondCapture.markStandardOutputFinished()
@@ -226,7 +226,7 @@ public actor ProcessRunner {
             }
         }
         secondStderr.fileHandleForReading.readabilityHandler = { handle in
-            let data = handle.availableData
+            let data = Self.readAvailableData(handle)
             if data.isEmpty {
                 handle.readabilityHandler = nil
                 secondCapture.markStandardErrorFinished()
@@ -299,6 +299,22 @@ public actor ProcessRunner {
             throw ProcessRunnerError.launchFailed("归档流水线未返回结果")
         }
         return ProcessPipelineResult(first: firstResult, second: secondResult)
+    }
+
+    /// 直接读裸 fd：readabilityHandler 被置 nil 后仍可能有已排队的 GCD 回调，
+    /// 此时 Pipe 可能已释放并关闭 fd；FileHandle.availableData 会抛 NSException，
+    /// 而 Darwin.read 仅在 EBADF 时返回 -1，可按 EOF 安全收尾。
+    private static func readAvailableData(_ handle: FileHandle) -> Data {
+        let fd = handle.fileDescriptor
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        var count: ssize_t = -1
+        repeat {
+            count = buffer.withUnsafeMutableBytes { raw in
+                Darwin.read(fd, raw.baseAddress, raw.count)
+            }
+        } while count < 0 && errno == EINTR
+        guard count > 0 else { return Data() }
+        return Data(buffer[0..<count])
     }
 
     private static func makeStandardInput(_ data: Data?) -> Any {

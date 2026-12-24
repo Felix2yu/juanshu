@@ -103,15 +103,38 @@ struct ArchiveFormatDetectionTests {
     }
 
     @Test func compoundTarExtensionsMapToTar() {
-        for ext in ["tar.gz", "tgz", "tar.bz2", "tbz2", "tar.xz", "txz", "tar.zst", "tzst"] {
+        for ext in ["tar.gz", "tgz", "tar.bz2", "tbz2", "tar.xz", "txz", "tar.zst", "tzst",
+                    "tar.lz4", "tlz4", "tar.br", "tbr", "tar.lzfse", "tlzfse"] {
             let url = URL(fileURLWithPath: "/tmp/sample.\(ext)")
             #expect(ArchiveFormat.detect(from: url) == .tar, ".\(ext) 应识别为 tar")
+            #expect(ArchiveFormat.compoundTarFilter(at: url) != nil, ".\(ext) 应识别外层过滤器")
+        }
+    }
+
+    @Test func streamFilterMagicDetection() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cases: [(String, [UInt8], ArchiveFormat)] = [
+            ("sample.lz4", [0x04, 0x22, 0x4D, 0x18], .lz4),
+            ("sample.tar.lz4", [0x04, 0x22, 0x4D, 0x18], .tar),
+            ("sample.lzfse", Array("bvxn".utf8), .lzfse),
+            ("sample.tar.lzfse", Array("bvx2".utf8), .tar)
+        ]
+        for (name, bytes, expected) in cases {
+            let url = directory.appendingPathComponent(name)
+            try Data(bytes).write(to: url)
+            #expect(ArchiveFormat.detect(from: url) == expected, "\(name) 魔数识别")
         }
     }
 
     @Test func creatableFormatsAndSingleStreamFlags() {
-        #expect(ArchiveFormat.allCases.filter(\.isCreatable) == [.zip, .tar, .sevenZip, .gzip, .bzip2, .xz])
-        #expect(ArchiveFormat.allCases.filter(\.isSingleStream) == [.gzip, .bzip2, .xz])
+        #expect(ArchiveFormat.allCases.filter(\.isCreatable) == [
+            .zip, .tar, .sevenZip, .gzip, .bzip2, .xz, .zstd, .lz4, .brotli, .lzfse
+        ])
+        #expect(ArchiveFormat.allCases.filter(\.isSingleStream) == [
+            .gzip, .bzip2, .xz, .zstd, .lz4, .brotli, .lzfse
+        ])
         for format in ArchiveFormat.allCases where !format.isCreatable {
             #expect(CompressionPreset.presets(for: format).isEmpty)
         }

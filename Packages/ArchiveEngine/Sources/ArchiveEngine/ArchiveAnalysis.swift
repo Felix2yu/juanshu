@@ -310,13 +310,19 @@ extension SevenZipEngine {
             onProgress: onProgress
         )
         let fileManager = FileManager.default
-        let children = try fileManager.contentsOfDirectory(at: extracted.finalURL, includingPropertiesForKeys: nil)
-            .filter { !$0.lastPathComponent.hasPrefix(".") }
-            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        let isSingleFile = try extracted.finalURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
+        let children: [URL]
+        if isSingleFile {
+            children = [extracted.finalURL]
+        } else {
+            children = try fileManager.contentsOfDirectory(at: extracted.finalURL, includingPropertiesForKeys: nil)
+                .filter { !$0.lastPathComponent.hasPrefix(".") }
+                .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        }
         guard !children.isEmpty else { throw ArchiveError.emptyArchive }
 
         let inputs: [URL]
-        if children.count == 1 {
+        if isSingleFile || children.count == 1 {
             inputs = children
         } else {
             // 多顶层项时直接把解压根目录作为输入，保持完整目录结构。
@@ -345,6 +351,15 @@ extension SevenZipEngine {
         maximumSize: UInt64
     ) async throws -> Data {
         let collector = EntryDataCollector(maximumSize: maximumSize)
+        if StreamFilterEngine.context(for: archiveURL) != nil {
+            let target = FileManager.default.temporaryDirectory
+                .appendingPathComponent("juanshu-entry-\(UUID().uuidString)", isDirectory: false)
+            defer { try? FileManager.default.removeItem(at: target) }
+            try await filterEngine.extractEntry(
+                entry, from: archiveURL, password: password, to: target, maximumSize: maximumSize
+            )
+            return try Data(contentsOf: target)
+        }
         if ArchiveFormat.isCompoundTar(at: archiveURL) {
             let pipeline = try await runCompoundTar(
                 at: archiveURL,

@@ -43,17 +43,40 @@ enum JuanshuAutomationSupport {
     }
 
     static func format(named value: String) throws -> ArchiveFormat {
-        switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "zip": .zip
-        case "tar": .tar
-        case "7z", "sevenzip", "seven-zip": .sevenZip
-        case "gzip", "gz": .gzip
-        case "bzip2", "bz2": .bzip2
-        case "xz": .xz
-        case "rar": .rar
+        let normalized = Self.normalizeFormatName(value)
+        switch normalized {
+        case "zip": return .zip
+        case "tar": return .tar
+        case "7z", "sevenzip", "seven-zip": return .sevenZip
+        case "gzip", "gz": return .gzip
+        case "bzip2", "bz2": return .bzip2
+        case "xz": return .xz
+        case "zstd", "zst", "zstandard": return .zstd
+        case "lz4": return .lz4
+        case "brotli", "br": return .brotli
+        case "lzfse": return .lzfse
+        case "rar": return .rar
         default:
-            throw ArchiveError.unsupportedOperation("不支持的格式“\(value)”；可用：zip、tar、7z、gzip、bzip2、xz 创建；rar 仅支持读取")
+            if StreamFilterKind.detectCompoundTarFilter(in: "." + normalized) != nil {
+                return .tar
+            }
+            throw ArchiveError.unsupportedOperation(
+                "不支持的格式“\(value)”；可用：zip、tar、7z、gzip、bzip2、xz、zstd、lz4、brotli、lzfse 及 tar.<过滤器> 创建；rar 仅支持读取"
+            )
         }
+    }
+
+    /// 将 `--format tar.zst` 等复合 tar 名称映射到实际输出扩展名。
+    static func creationExtension(for formatName: String, format: ArchiveFormat) -> String {
+        let needle = normalizeFormatName(formatName)
+        if format == .tar, let filter = StreamFilterKind.detectCompoundTarFilter(in: "." + needle) {
+            return String(filter.tarSuffix.dropFirst())
+        }
+        return format.fileExtension
+    }
+
+    private static func normalizeFormatName(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
     static func preset(named value: String, format: ArchiveFormat) throws -> CompressionPreset {
@@ -181,7 +204,11 @@ enum JuanshuAutomationSupport {
         return value
     }
 
-    static func defaultOutputURL(inputs: [URL], format: ArchiveFormat) -> URL {
+    static func defaultOutputURL(
+        inputs: [URL],
+        format: ArchiveFormat,
+        extensionOverride: String? = nil
+    ) -> URL {
         let first = inputs[0]
         let directory = isDirectory(first) ? first : first.deletingLastPathComponent()
         let base: String
@@ -190,7 +217,7 @@ enum JuanshuAutomationSupport {
         } else {
             base = "卷舒归档"
         }
-        return directory.appendingPathComponent(base).appendingPathExtension(format.fileExtension)
+        return directory.appendingPathComponent(base).appendingPathExtension(extensionOverride ?? format.fileExtension)
     }
 
     private static func isDirectory(_ url: URL) -> Bool {

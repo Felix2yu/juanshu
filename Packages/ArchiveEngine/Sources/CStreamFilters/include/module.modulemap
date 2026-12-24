@@ -1,0 +1,4 @@
+module CStreamFilters [extern_c] {
+    header "CStreamFilters.h"
+    export *
+}

@@ -124,6 +124,19 @@ public extension ArchiveFormat {
                 supportsHeaderEncryption: false,
                 requiresSingleFile: true
             )
+        case .zstd, .lz4, .brotli, .lzfse:
+            // 内建流式过滤器：无密码、无分卷、无固实，仅提供 0...9 压缩级别。
+            return FormatCapabilities(
+                format: self,
+                levelRange: 0...9,
+                supportsSolid: false,
+                dictionaryOptions: nil,
+                supportsThreads: false,
+                supportsVolumes: false,
+                supportsPassword: false,
+                supportsHeaderEncryption: false,
+                requiresSingleFile: true
+            )
         default:
             return nil
         }

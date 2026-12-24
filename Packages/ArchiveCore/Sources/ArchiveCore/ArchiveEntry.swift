@@ -11,6 +11,9 @@ public enum ArchiveFormat: String, Codable, Sendable, CaseIterable, Identifiable
     case bzip2
     case xz
     case zstd
+    case lz4
+    case brotli
+    case lzfse
     case lzma
     case cab
     case ar
@@ -31,7 +34,7 @@ public enum ArchiveFormat: String, Codable, Sendable, CaseIterable, Identifiable
     /// 本应用界面是否提供创建该格式。只读格式即使 7zz 能写也不暴露。
     public var isCreatable: Bool {
         switch self {
-        case .zip, .tar, .sevenZip, .gzip, .bzip2, .xz: true
+        case .zip, .tar, .sevenZip, .gzip, .bzip2, .xz, .zstd, .lz4, .brotli, .lzfse: true
         default: false
         }
     }
@@ -39,8 +42,22 @@ public enum ArchiveFormat: String, Codable, Sendable, CaseIterable, Identifiable
     /// 单流压缩格式：只能处理一个文件，不支持密码与目录。
     public var isSingleStream: Bool {
         switch self {
-        case .gzip, .bzip2, .xz: true
+        case .gzip, .bzip2, .xz, .zstd, .lz4, .brotli, .lzfse: true
         default: false
+        }
+    }
+
+    /// 单流压缩格式对应的过滤器类型；非单流格式返回 nil。
+    public var streamFilter: StreamFilterKind? {
+        switch self {
+        case .gzip: .gzip
+        case .bzip2: .bzip2
+        case .xz: .xz
+        case .zstd: .zstd
+        case .lz4: .lz4
+        case .brotli: .brotli
+        case .lzfse: .lzfse
+        default: nil
         }
     }
 
@@ -54,6 +71,9 @@ public enum ArchiveFormat: String, Codable, Sendable, CaseIterable, Identifiable
         case .bzip2: "Bzip2"
         case .xz: "XZ"
         case .zstd: "Zstandard"
+        case .lz4: "LZ4"
+        case .brotli: "Brotli"
+        case .lzfse: "LZFSE"
         case .lzma: "LZMA"
         case .cab: "CAB"
         case .ar: "AR / DEB"
@@ -81,6 +101,9 @@ public enum ArchiveFormat: String, Codable, Sendable, CaseIterable, Identifiable
         case .bzip2: "bz2"
         case .xz: "xz"
         case .zstd: "zst"
+        case .lz4: "lz4"
+        case .brotli: "br"
+        case .lzfse: "lzfse"
         case .lzma: "lzma"
         case .cab: "cab"
         case .ar: "a"
@@ -103,13 +126,19 @@ public enum ArchiveFormat: String, Codable, Sendable, CaseIterable, Identifiable
         switch self {
         case .zip: ["zip", "zipx"]
         // 复合 tar 后缀统一归在 tar 名下，与 detect 的优先判定保持一致。
-        case .tar: ["tar", "ova", "tar.gz", "tgz", "tar.bz2", "tbz2", "tar.xz", "txz", "tar.zst", "tzst"]
+        case .tar: [
+            "tar", "ova", "tar.gz", "tgz", "tar.bz2", "tbz2", "tar.xz", "txz",
+            "tar.zst", "tzst", "tar.lz4", "tlz4", "tar.br", "tbr", "tar.lzfse", "tlzfse"
+        ]
         case .sevenZip: ["7z"]
         case .rar: ["rar", "r00"]
         case .gzip: ["gz", "gzip"]
         case .bzip2: ["bz2", "bzip2"]
         case .xz: ["xz"]
         case .zstd: ["zst", "zstd"]
+        case .lz4: ["lz4"]
+        case .brotli: ["br", "brotli"]
+        case .lzfse: ["lzfse"]
         case .lzma: ["lzma", "lzma86"]
         case .cab: ["cab"]
         case .ar: ["a", "deb", "udeb", "lib"]
@@ -129,13 +158,19 @@ public enum ArchiveFormat: String, Codable, Sendable, CaseIterable, Identifiable
 
     /// 复合 tar 后缀：外层是压缩流，内层是 tar（如 .tar.gz、.tgz）。
     /// 7zz 处理这类文件时只解外层，应用需要再展开一层，浏览与解压才能一次到位。
-    public static let compoundTarSuffixes = [
-        ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz", ".tar.zst", ".tzst"
-    ]
+    public static let compoundTarSuffixes = StreamFilterKind.allCases.flatMap {
+        [$0.tarSuffix, ".\($0.shortTarSuffix)"]
+    }
 
     /// 是否为复合 tar 归档（扩展名判定，与 `detect` 保持一致）。
     public static func isCompoundTar(at url: URL) -> Bool {
         isCompoundTarName(url.path.lowercased())
+    }
+
+    /// 复合 tar 的外层压缩过滤器；纯 tar 返回 nil。
+    public static func compoundTarFilter(at url: URL) -> StreamFilterKind? {
+        guard isCompoundTar(at: url) else { return nil }
+        return StreamFilterKind.detectCompoundTarFilter(in: url.lastPathComponent)
     }
 
     private static func isCompoundTarName(_ lowerName: String) -> Bool {
@@ -242,6 +277,15 @@ public enum ArchiveFormat: String, Codable, Sendable, CaseIterable, Identifiable
         }
         if has([0x28, 0xB5, 0x2F, 0xFD]) {
             return isCompoundTarName(name) ? .tar : .zstd
+        }
+        // LZ4 frame 魔数；复合 tar 外层同样是 LZ4 帧。
+        if has([0x04, 0x22, 0x4D, 0x18]) {
+            return isCompoundTarName(name) ? .tar : .lz4
+        }
+        // LZFSE 帧头（bvxn / bvx2 / bvx- / bvx$）。
+        if has(Array("bvx".utf8)), let marker = data.dropFirst(3).first,
+           [0x6E, 0x32, 0x2D, 0x24].contains(marker) {
+            return isCompoundTarName(name) ? .tar : .lzfse
         }
 
         if size > 32_773, (try? handle.seek(toOffset: 32_769)) != nil,

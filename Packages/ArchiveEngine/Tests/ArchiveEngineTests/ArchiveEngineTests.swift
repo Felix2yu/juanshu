@@ -711,6 +711,159 @@ private func runCommand(_ executable: String, arguments: [String], currentDirect
     return String(decoding: data, as: UTF8.self)
 }
 
+@Suite("流式压缩过滤器")
+struct StreamFilterEngineTests {
+    private func makeDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+
+    @Test func singleStreamFormatsRoundTrip() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let input = directory.appendingPathComponent("payload.txt")
+        let payload = String(repeating: "流式压缩往返测试 ABC123\n", count: 600)
+        try payload.write(to: input, atomically: true, encoding: .utf8)
+        let engine = SevenZipEngine(executableURL: sevenZipExecutableURL())
+
+        for (format, ext) in [
+            (ArchiveFormat.zstd, "zst"), (.lz4, "lz4"), (.brotli, "br"), (.lzfse, "lzfse")
+        ] {
+            let archive = directory.appendingPathComponent("payload.txt.\(ext)")
+            try await engine.createArchive(
+                format: format, inputURLs: [input], outputURL: archive,
+                options: ArchiveCreationOptions(compressionLevel: 6, testAfterCreation: true), onProgress: nil
+            )
+            let entries = try await engine.listArchive(at: archive, password: nil)
+            #expect(entries.count == 1, "\(ext) 应列出唯一条目")
+            #expect(entries[0].path == "payload.txt")
+            let extracted = directory.appendingPathComponent("extracted-\(ext)")
+            try await engine.extractAll(from: archive, password: nil, to: extracted)
+            #expect(try String(contentsOf: extracted.appendingPathComponent("payload.txt"), encoding: .utf8) == payload)
+        }
+    }
+
+    @Test func compoundTarFormatsRoundTrip() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("source", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        let nested = source.appendingPathComponent("nested", isDirectory: true)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        let first = source.appendingPathComponent("a.txt")
+        let second = nested.appendingPathComponent("b.txt")
+        let content = String(repeating: "复合 tar 流式往返 0123456789\n", count: 400)
+        try "alpha".write(to: first, atomically: true, encoding: .utf8)
+        try content.write(to: second, atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(
+            atPath: source.appendingPathComponent("link.txt").path, withDestinationPath: "a.txt"
+        )
+        let engine = SevenZipEngine(executableURL: sevenZipExecutableURL())
+
+        for filter in ["zst", "lz4", "br", "lzfse"] {
+            let archive = directory.appendingPathComponent("bundle.tar.\(filter)")
+            _ = try await engine.createArchive(
+                format: .tar, inputURLs: [source], outputURL: archive,
+                options: ArchiveCreationOptions(compressionLevel: 6, testAfterCreation: true), onProgress: nil
+            )
+            #expect(ArchiveFormat.detect(from: archive) == .tar)
+            #expect(ArchiveFormat.compoundTarFilter(at: archive) != nil)
+            let entries = try await engine.listArchive(at: archive, password: nil)
+            #expect(entries.contains { $0.path.hasSuffix("a.txt") })
+            #expect(entries.contains { $0.path.hasSuffix("b.txt") })
+            #expect(entries.contains { $0.isSymbolicLink })
+            let output = directory.appendingPathComponent("out-\(filter)")
+            try await engine.extractAll(from: archive, password: nil, to: output)
+            let root = output.appendingPathComponent("source")
+            #expect(try String(contentsOf: root.appendingPathComponent("a.txt"), encoding: .utf8) == "alpha")
+            #expect(try String(contentsOf: root.appendingPathComponent("nested/b.txt"), encoding: .utf8) == content)
+            #expect(try FileManager.default.destinationOfSymbolicLink(atPath: root.appendingPathComponent("link.txt").path) == "a.txt")
+        }
+    }
+
+    @Test func compoundTarSupportsPAXLongNames() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let longName = String(repeating: "长文件名", count: 40) + ".txt"
+        let input = directory.appendingPathComponent(longName)
+        try "pax payload".write(to: input, atomically: true, encoding: .utf8)
+        let engine = SevenZipEngine(executableURL: sevenZipExecutableURL())
+        let archive = directory.appendingPathComponent("long.tar.br")
+        _ = try await engine.createArchive(format: .tar, inputURLs: [input], outputURL: archive, options: .default, onProgress: nil)
+
+        let entries = try await engine.listArchive(at: archive, password: nil)
+        #expect(entries.count == 1)
+        #expect(entries[0].path == longName)
+        let output = directory.appendingPathComponent("extracted")
+        try await engine.extractAll(from: archive, password: nil, to: output)
+        #expect(try String(contentsOf: output.appendingPathComponent(longName), encoding: .utf8) == "pax payload")
+    }
+
+    @Test func compoundTarAnalysisCommands() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let input = directory.appendingPathComponent("notes.txt")
+        try "first line\nneedle match\nlast line\n".write(to: input, atomically: true, encoding: .utf8)
+        let engine = SevenZipEngine(executableURL: sevenZipExecutableURL())
+        let archive = directory.appendingPathComponent("notes.tar.lz4")
+        _ = try await engine.createArchive(format: .tar, inputURLs: [input], outputURL: archive, options: .default, onProgress: nil)
+
+        let grep = try await engine.grep(
+            at: archive, password: nil, entries: nil,
+            options: ArchiveGrepOptions(pattern: "needle", isRegularExpression: false, isCaseSensitive: true, maxMatches: 10, includedExtensions: ["txt"]),
+            onProgress: nil
+        )
+        #expect(grep.matches.count == 1)
+        #expect(grep.matches[0].line.contains("needle match"))
+
+        let digests = try await engine.entryDigests(
+            at: archive, password: nil, entries: nil, includeSHA256: true,
+            maximumEntrySize: 1024 * 1024, onProgress: nil
+        )
+        #expect(digests.count == 1)
+        #expect(digests[0].sha256 != nil)
+
+        let converted = directory.appendingPathComponent("converted.zip")
+        _ = try await engine.convertArchive(
+            at: archive, to: .zip, outputURL: converted, password: nil,
+            creationOptions: .default, onProgress: nil
+        )
+        #expect(try await engine.listArchive(at: converted, password: nil).count == 1)
+    }
+
+    @Test func legacyCompoundTarCreationRoundTrip() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("source", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        let first = source.appendingPathComponent("a.txt")
+        let second = source.appendingPathComponent("b.txt")
+        try "alpha".write(to: first, atomically: true, encoding: .utf8)
+        try "beta".write(to: second, atomically: true, encoding: .utf8)
+        let engine = SevenZipEngine(executableURL: sevenZipExecutableURL())
+
+        for filter in ["gz", "bz2", "xz"] {
+            let archive = directory.appendingPathComponent("bundle.tar.\(filter)")
+            _ = try await engine.createArchive(
+                format: .tar, inputURLs: [source], outputURL: archive,
+                options: ArchiveCreationOptions(compressionLevel: 6, testAfterCreation: true), onProgress: nil
+            )
+            // 外层必须是压缩流（不是未压缩 tar 的 "source/" 头），否则复合 tar 流水线无法读取。
+            let header = try Data(contentsOf: archive).prefix(8)
+            #expect(header != Data("source/\0\0".utf8), "tar.\(filter) 必须由外层压缩器生成")
+            let entries = try await engine.listArchive(at: archive, password: nil)
+            #expect(entries.contains { $0.path.hasSuffix("a.txt") })
+            #expect(entries.contains { $0.path.hasSuffix("b.txt") })
+            let output = directory.appendingPathComponent("out-\(filter)")
+            try await engine.extractAll(from: archive, password: nil, to: output)
+            let root = output.appendingPathComponent("source")
+            #expect(try String(contentsOf: root.appendingPathComponent("a.txt"), encoding: .utf8) == "alpha")
+            #expect(try String(contentsOf: root.appendingPathComponent("b.txt"), encoding: .utf8) == "beta")
+        }
+    }
+}
+
 private func sevenZipExecutableURL() -> URL {
     if let path = ProcessInfo.processInfo.environment["JUANSHU_7ZZ"] {
         return URL(fileURLWithPath: path)

@@ -7,6 +7,7 @@ struct NewArchiveSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var format: ArchiveFormat = .zip
+    @State private var tarFilter: StreamFilterKind? = nil
     @State private var selectedPresetID = "zip-recommended"
     @State private var compressionLevel = 6
     @State private var inputURLs: [URL] = []
@@ -38,6 +39,11 @@ struct NewArchiveSheet: View {
     private var capabilities: FormatCapabilities? { format.capabilities }
     private var supportsPassword: Bool { capabilities?.supportsPassword == true }
     private var presets: [CompressionPreset] { CompressionPreset.presets(for: format) }
+    private var effectiveExtension: String {
+        format == .tar
+            ? (tarFilter.map { "tar.\($0.fileExtension)" } ?? "tar")
+            : format.fileExtension
+    }
     private var filterRuleSet: ArchiveFilterRuleSet {
         ArchiveFilterRuleSet(rules: filterRules, excludeMetadata: excludeMetadata)
     }
@@ -62,8 +68,21 @@ struct NewArchiveSheet: View {
                         Text("GZIP").tag(ArchiveFormat.gzip)
                         Text("BZIP2").tag(ArchiveFormat.bzip2)
                         Text("XZ").tag(ArchiveFormat.xz)
+                        Text("Zstandard").tag(ArchiveFormat.zstd)
+                        Text("LZ4").tag(ArchiveFormat.lz4)
+                        Text("Brotli").tag(ArchiveFormat.brotli)
+                        Text("LZFSE").tag(ArchiveFormat.lzfse)
                     }
-                    .pickerStyle(.segmented)
+                    .pickerStyle(.menu)
+                    if format == .tar {
+                        Picker(L("TAR 压缩"), selection: $tarFilter) {
+                            Text(L("不压缩")).tag(Optional<StreamFilterKind>.none)
+                            ForEach(StreamFilterKind.allCases) { filter in
+                                Text(filter.displayName).tag(Optional(filter))
+                            }
+                        }
+                        .pickerStyle(.menu)
+                    }
                     .onChange(of: format) { _, newValue in
                         if newValue.capabilities?.supportsPassword != true {
                             usePassword = false
@@ -390,13 +409,16 @@ struct NewArchiveSheet: View {
     }
 
     private func create() {
-        guard let outputURL = FileDialogs.chooseOutput(defaultName: outputName, fileExtension: format.fileExtension) else { return }
+        guard let outputURL = FileDialogs.chooseOutput(defaultName: outputName, fileExtension: effectiveExtension) else { return }
         guard let caps = capabilities else { return }
         isCreating = true
         errorMessage = nil
         // 按能力表裁剪：界面隐藏的项不写入选项，避免历史默认值（如 16 MiB 字典）落到 bzip2。
+        let level = format == .tar && tarFilter != nil
+            ? min(9, max(0, compressionLevel))
+            : (caps.levelRange.map { min($0.upperBound, max($0.lowerBound, compressionLevel)) } ?? 0)
         let options = ArchiveCreationOptions(
-            compressionLevel: caps.levelRange.map { min($0.upperBound, max($0.lowerBound, compressionLevel)) } ?? 0,
+            compressionLevel: level,
             password: caps.supportsPassword && usePassword ? password : nil,
             encryptHeaders: caps.supportsHeaderEncryption && encryptHeaders,
             solid: caps.supportsSolid && solid,

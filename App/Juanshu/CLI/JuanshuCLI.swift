@@ -57,7 +57,7 @@ public enum JuanshuCLI {
             case .rename: "重命名归档内的单个条目；目标路径不能已存在。"
             case .add: "向归档添加或更新文件/文件夹，也可用 --as 指定归档内路径。"
             case .grep: "在归档内文本文件逐条搜索关键词或正则表达式。"
-            case .convert: "将归档转换为另一种可创建格式（ZIP/TAR/7z/Gzip/Bzip2/XZ）。"
+            case .convert: "将归档转换为另一种可创建格式（ZIP/TAR/7z/Gzip/Bzip2/XZ/Zstandard/LZ4/Brotli/LZFSE 及复合 TAR）。"
             case .entryHash: "输出归档内每个文件的 CRC32 与 SHA-256 清单。"
             case .diff: "比较两个归档的文件清单与内容差异。"
             }
@@ -228,7 +228,8 @@ public enum JuanshuCLI {
         case .create:
             text += """
 
-             --format <格式>       zip（默认）、tar、7z；rar 不支持创建
+             --format <格式>       zip（默认）、tar、7z、gzip、bzip2、xz、zstd、lz4、brotli、lzfse、
+                                   tar.gz / tar.bz2 / tar.xz / tar.zst / tar.lz4 / tar.br / tar.lzfse
              --level <0...9>       压缩级别；显式指定时覆盖预设
              --preset <ID>         例如 zip-recommended、7z-fast、7z-split
              --exclude <规则>       可重复；子串、.扩展名，或 path:/name:/ext:/size>:/size<:/before:/after:
@@ -277,7 +278,7 @@ public enum JuanshuCLI {
         case .convert:
             text += """
 
-             --format <格式>       zip、tar、7z、gzip、bzip2、xz（默认 zip）
+             --format <格式>       zip、tar、7z、gzip、bzip2、xz、zstd、lz4、brotli、lzfse 及 tar.<过滤器>（默认 zip）
              --output <路径>       输出路径；默认按源归档名与目标扩展名生成
              --level <0...9>       压缩级别
             """
@@ -497,7 +498,8 @@ public enum JuanshuCLI {
     private static func create(_ parsed: ParsedArguments) async throws {
         guard !parsed.positionals.isEmpty else { throw UsageError("create 至少需要一个输入路径") }
         let inputs = try JuanshuAutomationSupport.inputURLs(parsed.positionals)
-        let format = try JuanshuAutomationSupport.format(named: parsed.value("format") ?? "zip")
+        let formatName = try parsed.value("format") ?? "zip"
+        let format = try JuanshuAutomationSupport.format(named: formatName)
         let level = try parsed.value("level").map { value -> Int in
             guard let level = Int(value), (0...9).contains(level) else {
                 throw UsageError("--level 必须是 0 到 9 之间的整数")
@@ -508,7 +510,11 @@ public enum JuanshuCLI {
             throw UsageError("--solid 与 --no-solid 不能同时使用")
         }
         let outputURL = try parsed.value("output").map { try JuanshuAutomationSupport.fileURL($0, label: "输出路径") }
-            ?? JuanshuAutomationSupport.defaultOutputURL(inputs: inputs, format: format)
+            ?? JuanshuAutomationSupport.defaultOutputURL(
+                inputs: inputs,
+                format: format,
+                extensionOverride: JuanshuAutomationSupport.creationExtension(for: formatName, format: format)
+            )
         let options = try JuanshuAutomationSupport.creationOptions(
             format: format,
             level: level,
@@ -692,7 +698,8 @@ public enum JuanshuCLI {
     private static func convert(_ parsed: ParsedArguments) async throws {
         guard parsed.positionals.count == 1 else { throw UsageError("convert 需要提供一个源归档") }
         let url = try JuanshuAutomationSupport.existingFileURL(parsed.positionals[0], label: "源归档")
-        let format = try JuanshuAutomationSupport.format(named: parsed.value("format") ?? "zip")
+        let formatName = try parsed.value("format") ?? "zip"
+        let format = try JuanshuAutomationSupport.format(named: formatName)
         guard format.isCreatable else { throw UsageError("目标格式不支持创建：\(format.displayName)") }
         let level = try parsed.value("level").map { value -> Int in
             guard let level = Int(value), (0...9).contains(level) else {
@@ -702,7 +709,9 @@ public enum JuanshuCLI {
         }
         let password = try JuanshuAutomationSupport.password(parsed.value("password"))
         let output = try parsed.value("output").map { try JuanshuAutomationSupport.fileURL($0, label: "输出路径") }
-            ?? url.deletingPathExtension().appendingPathExtension(format.fileExtension)
+            ?? url.deletingPathExtension().appendingPathExtension(
+                JuanshuAutomationSupport.creationExtension(for: formatName, format: format)
+            )
         let creationOptions = try JuanshuAutomationSupport.creationOptions(
             format: format, level: level, password: password
         )
@@ -1004,7 +1013,7 @@ extension JuanshuCLI {
                 ],
                 [
                     "name": "juanshu_create",
-                    "description": "从文件或文件夹创建 ZIP/TAR/7z/Gzip/Bzip2/XZ 归档。",
+                    "description": "从文件或文件夹创建 ZIP/TAR/7z/Gzip/Bzip2/XZ/Zstandard/LZ4/Brotli/LZFSE 及复合 TAR 归档。",
                     "inputSchema": ["type": "object", "required": ["inputs"],
                                     "properties": ["inputs": ["type": "array", "items": ["type": "string"]],
                                                    "format": ["type": "string"], "level": ["type": "integer"],

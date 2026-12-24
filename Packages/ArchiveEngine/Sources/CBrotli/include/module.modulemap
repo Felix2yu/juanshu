@@ -1,0 +1,4 @@
+module CBrotli [extern_c] {
+    umbrella "brotli"
+    export *
+}

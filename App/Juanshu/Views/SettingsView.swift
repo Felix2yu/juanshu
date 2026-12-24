@@ -76,6 +76,10 @@ struct SettingsView: View {
                             Text("GZIP").tag(ArchiveFormat.gzip)
                             Text("BZIP2").tag(ArchiveFormat.bzip2)
                             Text("XZ").tag(ArchiveFormat.xz)
+                            Text("Zstandard").tag(ArchiveFormat.zstd)
+                            Text("LZ4").tag(ArchiveFormat.lz4)
+                            Text("Brotli").tag(ArchiveFormat.brotli)
+                            Text("LZFSE").tag(ArchiveFormat.lzfse)
                         }
                         .labelsHidden()
                         .pickerStyle(.inline)
@@ -217,7 +221,7 @@ struct SettingsView: View {
                             }
                         }
 
-                        Text(L("支持扩展名：zip、tar、gz、tgz、bz2、tbz2、xz、txz、7z、rar"))
+                        Text(L("支持扩展名：zip、tar、gz、tgz、bz2、tbz2、xz、txz、zst、lz4、br、lzfse 及复合 tar、7z、rar"))
                             .font(.caption)
                             .foregroundStyle(.tertiary)
 
