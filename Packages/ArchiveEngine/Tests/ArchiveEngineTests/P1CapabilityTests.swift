@@ -101,6 +101,51 @@ struct P1CapabilityTests {
         }
     }
 
+    @Test func compoundTarAnalysisUsesStreamingPipeline() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let root = directory.appendingPathComponent("payload", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try "needle in haystack\n".write(to: root.appendingPathComponent("note.txt"), atomically: true, encoding: .utf8)
+
+        let archive = directory.appendingPathComponent("sample.tar.gz")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+        process.arguments = ["-czf", archive.path, "-C", root.path, "note.txt"]
+        try process.run()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+
+        func hasCompoundTempDirectory() -> Bool {
+            let contents = (try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? []
+            return contents.contains { $0.hasPrefix("Juanshu-Compound-") }
+        }
+
+        let engine = SevenZipEngine(executableURL: sevenZipURL())
+        let entries = try await engine.listArchive(at: archive, password: nil)
+        #expect(entries.filter { !$0.isMetadata }.map(\.path) == ["note.txt"])
+        #expect(!hasCompoundTempDirectory())
+
+        let grep = try await engine.grep(at: archive, password: nil, options: ArchiveGrepOptions(pattern: "needle"))
+        #expect(grep.matches.map(\.entryPath) == ["note.txt"])
+        #expect(!hasCompoundTempDirectory())
+
+        let digests = try await engine.entryDigests(at: archive, password: nil, includeSHA256: true)
+        #expect(digests.count == 1)
+        #expect(digests.first?.sha256?.count == 64)
+        #expect(!hasCompoundTempDirectory())
+
+        let diff = try await engine.diffArchives(left: archive, right: archive)
+        #expect(diff.unchangedCount == 1)
+        #expect(!hasCompoundTempDirectory())
+
+        let corrupted = directory.appendingPathComponent("broken.tar.gz")
+        try Data([0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xFF, 0xFF]).write(to: corrupted)
+        await #expect(throws: ArchiveError.corruptedArchive) {
+            _ = try await engine.listArchive(at: corrupted, password: nil)
+        }
+    }
+
     private func makeTemporaryDirectory() throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

@@ -136,18 +136,6 @@ extension SevenZipEngine {
             throw ArchiveError.unsupportedOperation("搜索关键词不能为空")
         }
         let resolvedURL = try Self.resolveVolumeSet(for: url)
-        if ArchiveFormat.isCompoundTar(at: resolvedURL) {
-            let payloadURL = try await materializeCompoundTar(at: resolvedURL)
-            defer { try? FileManager.default.removeItem(at: payloadURL.deletingLastPathComponent()) }
-            return try await grep(
-                at: payloadURL,
-                password: password,
-                entries: entries,
-                options: options,
-                onProgress: onProgress
-            )
-        }
-
         let regex: NSRegularExpression? = options.isRegularExpression
             ? try NSRegularExpression(pattern: options.pattern, options: options.isCaseSensitive ? [] : [.caseInsensitive])
             : nil
@@ -357,6 +345,16 @@ extension SevenZipEngine {
         maximumSize: UInt64
     ) async throws -> Data {
         let collector = EntryDataCollector(maximumSize: maximumSize)
+        if ArchiveFormat.isCompoundTar(at: archiveURL) {
+            let pipeline = try await runCompoundTar(
+                at: archiveURL,
+                innerArguments: ["x", "-so", "-spd", "-si", "-ttar", "--", entry.enginePath]
+            ) { collector.append($0) }
+            try Task.checkCancellation()
+            let data = try collector.finish()
+            guard pipeline.exitCode == 0 else { throw Self.mapFailure(Self.failureResult(pipeline)) }
+            return data
+        }
         let result = try await processRunner.run(
             executableURL: executableURL,
             arguments: ["x", "-so", "-spd", "--", archiveURL.path, entry.enginePath],

@@ -135,17 +135,35 @@ public enum ArchiveFormat: String, Codable, Sendable, CaseIterable, Identifiable
 
     /// 是否为复合 tar 归档（扩展名判定，与 `detect` 保持一致）。
     public static func isCompoundTar(at url: URL) -> Bool {
-        let path = url.path.lowercased()
-        return compoundTarSuffixes.contains { path.hasSuffix($0) }
+        isCompoundTarName(url.path.lowercased())
+    }
+
+    private static func isCompoundTarName(_ lowerName: String) -> Bool {
+        compoundTarSuffixes.contains { lowerName.hasSuffix($0) }
+    }
+
+    /// 去掉 `.001` / `.z01` / `.r00` 等分卷尾缀，供共享压缩流魔数消歧。
+    private static func stripVolumeSuffix(_ lowerName: String) -> String {
+        if lowerName.count > 4, lowerName.suffix(3).allSatisfy(\.isNumber),
+           lowerName.dropLast(3).hasSuffix(".") {
+            return String(lowerName.dropLast(4))
+        }
+        if lowerName.count > 4, lowerName.suffix(2).allSatisfy(\.isNumber) {
+            let stem = lowerName.dropLast(2)
+            if stem.hasSuffix(".z") || stem.hasSuffix(".r") {
+                return String(stem.dropLast(2))
+            }
+        }
+        return lowerName
     }
 
     public static func detect(from url: URL) -> ArchiveFormat? {
         // 分卷归一到首卷/主卷后再识别格式，使 .7z.002 / .z01 / .r00 等任意卷都可用。
         let canonical = ArchiveVolumeSet.canonicalURL(for: url)
-        if let byExtension = detectFromExtension(at: canonical) { return byExtension }
-        // 扩展名无法识别时回退到文件头：.ipa/.jar/.apk/.docx 等本质都是 ZIP，
-        // 改名的归档也能打开；已识别的扩展名保持原有行为，不被内容覆盖。
-        return detectFromContent(at: canonical)
+        // 魔数优先：无歧义容器签名直接定格式，修正错误扩展名与无扩展名归档。
+        if let byMagic = detectFromContent(at: canonical) { return byMagic }
+        // 共享压缩流头（.gz 与 .tar.gz 等）需扩展名消歧；签名在更远偏移时也回退扩展名。
+        return detectFromExtension(at: canonical)
     }
 
     /// 由扩展名（不带点）判断格式，供分卷与容器识别复用。
@@ -157,7 +175,7 @@ public enum ArchiveFormat: String, Codable, Sendable, CaseIterable, Identifiable
     private static func detectFromExtension(at url: URL) -> ArchiveFormat? {
         let path = url.path.lowercased()
         // 复合 tar 优先：本质是 tar 归档，按 tar 展示，解压链路相同。
-        if compoundTarSuffixes.contains(where: { path.hasSuffix($0) }) {
+        if isCompoundTarName(path) {
             return .tar
         }
         for format in allCases {
@@ -178,13 +196,15 @@ public enum ArchiveFormat: String, Codable, Sendable, CaseIterable, Identifiable
     }
 
     /// 读取文件头（以及 ISO/DMG 的固定偏移）识别格式，只读取少量字节，不解压内容。
+    /// 对 gzip/bzip2/xz/zstd 这类共享魔数的压缩流，结合文件名区分复合 tar 与单流格式。
     public static func detectFromContent(at url: URL) -> ArchiveFormat? {
         let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
         guard values?.isRegularFile == true, let size = values?.fileSize, size > 0 else { return nil }
         let handle: FileHandle
         do { handle = try FileHandle(forReadingFrom: url) } catch { return nil }
         defer { try? handle.close() }
-        let data = (try? handle.read(upToCount: 64 * 1024)) ?? Data()
+        // 所有头部签名与 tar 的 ustar 偏移（257）都落在前 512 字节内。
+        let data = (try? handle.read(upToCount: 512)) ?? Data()
 
         func has(_ signature: [UInt8], at offset: Int = 0) -> Bool {
             guard data.count >= offset + signature.count else { return false }
@@ -196,13 +216,6 @@ public enum ArchiveFormat: String, Codable, Sendable, CaseIterable, Identifiable
         }
         if has([0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]) { return .sevenZip }
         if has([0x52, 0x61, 0x72, 0x21, 0x1A, 0x07]) { return .rar }
-        if has([0x1F, 0x8B]) { return .gzip }
-        if has(Array("BZh".utf8)), data.count > 3 {
-            let digit = data[data.index(data.startIndex, offsetBy: 3)]
-            if digit >= 0x31, digit <= 0x39 { return .bzip2 }
-        }
-        if has([0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00]) { return .xz }
-        if has([0x28, 0xB5, 0x2F, 0xFD]) { return .zstd }
         if has([0x1F, 0x9D]) || has([0x1F, 0xA0]) { return .z }
         if has(Array("!<arch>\n".utf8)) { return .ar }
         if has([0xED, 0xAB, 0xEE, 0xDB]) { return .rpm }
@@ -212,7 +225,30 @@ public enum ArchiveFormat: String, Codable, Sendable, CaseIterable, Identifiable
         if has(Array("xar!".utf8)) { return .xar }
         if has(Array("070701".utf8)) || has(Array("070702".utf8)) || has(Array("070707".utf8)) { return .cpio }
         if has(Array("ustar".utf8), at: 257) { return .tar }
-        if has(Array("CD001".utf8), at: 32_769) { return .iso }
+
+        // 这四种魔数可能是单流压缩，也可能是复合 tar 的外层；由文件名（去分卷尾缀后）消歧。
+        let name = stripVolumeSuffix(url.lastPathComponent.lowercased())
+        if has([0x1F, 0x8B]) {
+            return isCompoundTarName(name) ? .tar : .gzip
+        }
+        if has(Array("BZh".utf8)), data.count > 3 {
+            let digit = data[data.index(data.startIndex, offsetBy: 3)]
+            if digit >= 0x31, digit <= 0x39 {
+                return isCompoundTarName(name) ? .tar : .bzip2
+            }
+        }
+        if has([0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00]) {
+            return isCompoundTarName(name) ? .tar : .xz
+        }
+        if has([0x28, 0xB5, 0x2F, 0xFD]) {
+            return isCompoundTarName(name) ? .tar : .zstd
+        }
+
+        if size > 32_773, (try? handle.seek(toOffset: 32_769)) != nil,
+           let signature = try? handle.read(upToCount: 5),
+           signature.elementsEqual(Array("CD001".utf8)) {
+            return .iso
+        }
         if size >= 512, (try? handle.seek(toOffset: UInt64(size - 512))) != nil,
            let tail = try? handle.read(upToCount: 512), tail.count >= 512,
            Array(tail[tail.startIndex..<tail.index(tail.startIndex, offsetBy: 4)]).elementsEqual(Array("koly".utf8)) {

@@ -175,13 +175,49 @@ struct ArchiveFormatDetectionTests {
         #expect(ArchiveFormat.detect(from: unknown) == nil)
     }
 
-    @Test func knownExtensionStillWinsOverContent() throws {
+    @Test func magicWinsOverWrongExtension() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appendingPathComponent("mislabeled.zip")
-        try Data([0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]).write(to: url)
-        #expect(ArchiveFormat.detect(from: url) == .zip)
+
+        let cases: [(String, [UInt8], ArchiveFormat)] = [
+            ("mislabeled.zip", [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C], .sevenZip),
+            ("mislabeled.7z", [0x50, 0x4B, 0x03, 0x04], .zip),
+            ("mislabeled.rar", [0x1F, 0x8B], .gzip),
+            ("noextension", [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C], .sevenZip)
+        ]
+        for (name, signature, expected) in cases {
+            let url = directory.appendingPathComponent(name)
+            try Data(signature).write(to: url)
+            #expect(ArchiveFormat.detect(from: url) == expected, "\(name) 应按魔数识别为 \(expected.rawValue)")
+        }
+    }
+
+    @Test func sharedStreamMagicDisambiguatedByExtension() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let cases: [(ext: String, short: String, single: ArchiveFormat, magic: [UInt8])] = [
+            ("gz", "tgz", .gzip, [0x1F, 0x8B]),
+            ("bz2", "tbz2", .bzip2, Array("BZh9".utf8)),
+            ("xz", "txz", .xz, [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00]),
+            ("zst", "tzst", .zstd, [0x28, 0xB5, 0x2F, 0xFD])
+        ]
+        for item in cases {
+            let body = Data(item.magic)
+            let plain = directory.appendingPathComponent("data.\(item.ext)")
+            let tar = directory.appendingPathComponent("data.tar.\(item.ext)")
+            let tarShort = directory.appendingPathComponent("data.\(item.short)")
+            let volume = directory.appendingPathComponent("data.tar.\(item.ext).001")
+            for url in [plain, tar, tarShort, volume] { try body.write(to: url) }
+            #expect(ArchiveFormat.detect(from: plain) == item.single, ".\(item.ext) 应为单流")
+            #expect(ArchiveFormat.detect(from: tar) == .tar, ".tar.\(item.ext) 应为复合 tar")
+            #expect(ArchiveFormat.detect(from: tarShort) == .tar, ".\(item.short) 应为复合 tar")
+            #expect(ArchiveFormat.detect(from: volume) == .tar, "分卷复合后缀应为复合 tar")
+            #expect(ArchiveFormat.isCompoundTar(at: tar) == true)
+            #expect(ArchiveFormat.isCompoundTar(at: plain) == false)
+        }
     }
 }
 

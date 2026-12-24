@@ -33,16 +33,25 @@ public actor SevenZipEngine: ArchiveEngine {
         encoding: ArchiveFilenameEncoding
     ) async throws -> ArchiveListing {
         let resolvedURL = try Self.resolveVolumeSet(for: url)
-        // 复合 tar 必须先物化出内层 tar，否则 7zz 只会列出中间的 .tar 文件。
+        // 流式消费 stdout，避免大归档先在内存里攒出整份 -slt 文本再二次切分。
+        let parser = ArchiveListParser.StreamParser(encoding: encoding)
+        // 复合 tar 用两级流水线：外层解出 tar 流直接喂给内层，不落临时文件。
         if ArchiveFormat.isCompoundTar(at: resolvedURL) {
-            let payloadURL = try await materializeCompoundTar(at: resolvedURL)
-            defer { try? FileManager.default.removeItem(at: payloadURL.deletingLastPathComponent()) }
-            return try await listArchive(at: payloadURL, password: password, encoding: encoding)
+            let pipeline = try await runCompoundTar(
+                at: resolvedURL,
+                innerArguments: ["l", "-slt", "-ba", "-sccUTF-8", "-si", "-ttar"]
+            ) { data in
+                parser.consume(data)
+                return true
+            }
+            try Task.checkCancellation()
+            guard pipeline.exitCode == 0 else { throw Self.mapFailure(Self.failureResult(pipeline)) }
+            let listing = try parser.finish()
+            try ArchivePathValidator.validate(listing.entries)
+            return listing
         }
 
         let arguments = ["l", "-slt", "-ba", "-sccUTF-8", "--", resolvedURL.path]
-        // 流式消费 stdout，避免大归档先在内存里攒出整份 -slt 文本再二次切分。
-        let parser = ArchiveListParser.StreamParser(encoding: encoding)
         let result = try await processRunner.run(
             executableURL: executableURL,
             arguments: arguments,
@@ -85,15 +94,19 @@ public actor SevenZipEngine: ArchiveEngine {
             throw ArchiveError.unsupportedOperation("链接条目无法单独打开，请解压归档后使用")
         }
         let resolvedURL = try Self.resolveVolumeSet(for: archiveURL)
-        // 复合 tar 中真正要预览的条目位于内层 tar，先展开外层再取文件。
-        if ArchiveFormat.isCompoundTar(at: resolvedURL) {
-            let payloadURL = try await materializeCompoundTar(at: resolvedURL)
-            defer { try? FileManager.default.removeItem(at: payloadURL.deletingLastPathComponent()) }
-            return try await extractEntry(entry, from: payloadURL, password: password, to: destinationURL, maximumSize: maximumSize)
-        }
-
         try FileManager.default.createDirectory(at: destinationURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let writer = try PreviewFileWriter(destinationURL: destinationURL, maximumSize: maximumSize)
+        if ArchiveFormat.isCompoundTar(at: resolvedURL) {
+            let pipeline = try await runCompoundTar(
+                at: resolvedURL,
+                innerArguments: ["x", "-so", "-spd", "-si", "-ttar", "--", entry.enginePath]
+            ) { writer.append($0) }
+            try writer.finish()
+            try Task.checkCancellation()
+            guard pipeline.exitCode == 0 else { throw Self.mapFailure(Self.failureResult(pipeline)) }
+            return
+        }
+
         // 单流格式只有一个流，传条目名会让 gzip 的 -so 输出为空。
         let isSingleStream = ArchiveFormat.detect(from: resolvedURL)?.isSingleStream == true
         var arguments = ["x", "-so", "-spd", "--", resolvedURL.path]
@@ -163,24 +176,33 @@ public actor SevenZipEngine: ArchiveEngine {
         onProgress: ArchiveProgressHandler?
     ) async throws {
         let resolvedURL = try Self.resolveVolumeSet(for: archiveURL)
-        // 复合 tar 先解外层压缩流，再让内层 tar 直接解到目标目录，避免留下中间的 .tar。
-        if ArchiveFormat.isCompoundTar(at: resolvedURL) {
-            let payloadURL = try await materializeCompoundTar(at: resolvedURL)
-            defer { try? FileManager.default.removeItem(at: payloadURL.deletingLastPathComponent()) }
-            try await performExtraction(
-                from: payloadURL,
-                password: password,
-                to: destinationURL,
-                paths: paths,
-                options: options,
-                onProgress: onProgress
-            )
-            return
-        }
-
         try FileManager.default.createDirectory(at: destinationURL, withIntermediateDirectories: true)
         let estimator = ArchiveProgressEstimator()
         let parser = SevenZipProgressParser()
+        if ArchiveFormat.isCompoundTar(at: resolvedURL) {
+            var inner = ["x", "-y", "-bsp1", "-bso1", "-si", "-ttar", "-o\(destinationURL.path)"]
+            if !paths.isEmpty {
+                inner.append("--")
+                inner.append(contentsOf: paths)
+            }
+            let pipeline = try await runCompoundTar(at: resolvedURL, innerArguments: inner) { data in
+                let fraction = parser.consume(data)
+                if fraction > 0 { onProgress?(estimator.update(fraction)) }
+                return true
+            }
+            try Task.checkCancellation()
+            if pipeline.exitCode != 0 {
+                let failure = Self.failureResult(pipeline)
+                if options.keepBroken, let partial = try Self.applySalvage(failure, to: destinationURL) {
+                    throw partial
+                }
+                throw Self.mapFailure(failure)
+            }
+            try ArchivePathValidator.validateExtractedTree(at: destinationURL)
+            onProgress?(estimator.finish())
+            return
+        }
+
         var arguments = ["x", "-y", "-bsp1", "-bso1", "-o\(destinationURL.path)", "--", resolvedURL.path]
         arguments.append(contentsOf: paths)
         let result = try await processRunner.run(
@@ -236,35 +258,33 @@ public actor SevenZipEngine: ArchiveEngine {
         return contents.contains { !$0.hasPrefix(".") }
     }
 
-    /// 把复合 tar（.tar.gz/.tgz 等）的外层压缩流解到临时 tar 文件。
-    /// 7zz 的 `x` 对这类归档只解一层，后续用返回的内层 tar 继续列表或解压。
-    /// 调用方负责删除返回文件所在的父目录。
-    func materializeCompoundTar(at archiveURL: URL) async throws -> URL {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Juanshu-Compound-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let tarURL = directory.appendingPathComponent("payload.tar")
-        do {
-            // 用 -so 把解压流直接写入自有文件名，避免信任压缩头里的路径。
-            let writer = try PreviewFileWriter(
-                destinationURL: tarURL,
-                maximumSize: SecurityLimits.default.maximumUncompressedSize
-            )
-            let result = try await processRunner.run(
+    /// 复合 tar（.tar.gz/.tgz 等）的双进程流水线：外层 `x -so` 把 tar 流写到管道，
+    /// 内层带 `-si -ttar` 从 stdin 顺序读取，全程不产生中间 .tar 文件。
+    func runCompoundTar(
+        at archiveURL: URL,
+        innerArguments: [String],
+        onStandardOutput: (@Sendable (Data) -> Bool)? = nil
+    ) async throws -> ProcessPipelineResult {
+        try await processRunner.runPipeline(
+            first: ProcessInvocation(
                 executableURL: executableURL,
-                arguments: ["x", "-so", "-spd", "--", archiveURL.path],
-                standardInput: nil,
-                captureStandardOutput: false,
-                onStandardOutput: { writer.append($0) }
-            )
-            try writer.finish()
-            try Task.checkCancellation()
-            guard result.exitCode == 0 else { throw Self.mapFailure(result) }
-            return tarURL
-        } catch {
-            try? FileManager.default.removeItem(at: directory)
-            throw error
-        }
+                arguments: ["x", "-so", "-spd", "--", archiveURL.path]
+            ),
+            second: ProcessInvocation(
+                executableURL: executableURL,
+                arguments: innerArguments
+            ),
+            onStandardOutput: onStandardOutput
+        )
+    }
+
+    /// 将流水线结果归一为单进程结果，复用既有错误映射与抢救逻辑。
+    static func failureResult(_ pipeline: ProcessPipelineResult) -> ProcessResult {
+        ProcessResult(
+            exitCode: pipeline.exitCode,
+            standardOutput: pipeline.second.standardOutput,
+            standardError: Data(pipeline.standardErrorText.utf8)
+        )
     }
 
     public func createArchive(
