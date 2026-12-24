@@ -12,7 +12,7 @@ struct BrowserView: View {
     @State private var searchText = ""
     @State private var selectedID: String?
     @State private var selectedIDs: Set<String> = []
-    @State private var sortOrder: ArchiveSortOrder = .name
+    @State private var sortOrder: BrowserSortOrder = .name
     @State private var viewMode: BrowserViewMode = .list
     @State private var isCollectMode = false
     @State private var showSlideshow = false
@@ -179,7 +179,7 @@ struct BrowserView: View {
                 model.newArchiveInputURLs = dropped
                 model.showNewArchive = true
             } else {
-                NSApp.delegate?.application(NSApp, open: dropped)
+                (NSApp.delegate as? AppDelegate)?.application(NSApp, open: dropped)
             }
         }
         return true
@@ -277,7 +277,7 @@ struct BrowserView: View {
                 }
             }
             .disabled(model.activeOperation != nil)
-            Button(action: presentExtractionPlan) {
+            Button { presentExtractionPlan() } label: {
                 Label(selectedExtractionPaths == nil ? L("解压…") : "解压选中 (\(selectedIDs.count))…", systemImage: "arrow.down.to.line")
             }
             .buttonStyle(.borderedProminent)

@@ -172,6 +172,6 @@ struct BrowserIndex: Sendable {
     ]
 }
 
-enum BrowserSortOrder: Sendable {
+enum BrowserSortOrder: Hashable, Sendable {
     case name, size, date
 }

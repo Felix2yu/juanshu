@@ -224,7 +224,7 @@ struct WelcomeView: View {
         group.notify(queue: .main) {
             guard !dropped.isEmpty else { return }
             if dropped.allSatisfy({ ArchiveFormat.detect(from: $0) != nil }) {
-                NSApp.delegate?.application(NSApp, open: dropped)
+                (NSApp.delegate as? AppDelegate)?.application(NSApp, open: dropped)
             } else {
                 model.newArchiveInputURLs = dropped
                 model.showNewArchive = true
@@ -284,8 +284,9 @@ struct PasswordPromptView: View {
     }
 
     private func clearField() {
-        password.withUTF8 { buffer in
-            for index in buffer.indices { buffer[index] = 0 }
+        // Swift String 的 UTF-8 缓冲只读；覆写可变字节副本后置空绑定，避免明文继续驻留。
+        withExtendedLifetime(SecurePassword(password)) { secret in
+            secret.zeroize()
         }
         password = ""
     }
