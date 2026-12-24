@@ -150,6 +150,43 @@ struct P0CapabilityTests {
         }
     }
 
+    @Test func replaceExistingDirectoryMovesOriginalToTrash() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let root = directory.appendingPathComponent("payload", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try "new".write(to: root.appendingPathComponent("new.txt"), atomically: true, encoding: .utf8)
+
+        let engine = SevenZipEngine(executableURL: sevenZipURL())
+        let archive = directory.appendingPathComponent("single-dir.zip")
+        _ = try await engine.createArchive(
+            format: .zip, inputURLs: [root], outputURL: archive,
+            options: ArchiveCreationOptions(compressionLevel: 0, testAfterCreation: false), onProgress: nil
+        )
+        let entries = try await engine.listArchive(at: archive, password: nil)
+
+        let output = directory.appendingPathComponent("out", isDirectory: true)
+        let existing = output.appendingPathComponent("payload", isDirectory: true)
+        try FileManager.default.createDirectory(at: existing, withIntermediateDirectories: true)
+        try "old".write(to: existing.appendingPathComponent("old.txt"), atomically: true, encoding: .utf8)
+
+        let extractor = ArchiveExtractor(engine: engine)
+        let kept = try await extractor.extract(
+            archiveURL: archive, entries: entries, password: nil,
+            destinationDirectory: output, collisionPolicy: .keepBoth
+        )
+        #expect(kept.finalURL.lastPathComponent == "payload 2")
+        #expect(FileManager.default.fileExists(atPath: existing.appendingPathComponent("old.txt").path))
+
+        let replaced = try await extractor.extract(
+            archiveURL: archive, entries: entries, password: nil,
+            destinationDirectory: output, collisionPolicy: .replace
+        )
+        #expect(replaced.finalURL == existing)
+        #expect(FileManager.default.fileExists(atPath: existing.appendingPathComponent("new.txt").path))
+        #expect(!FileManager.default.fileExists(atPath: existing.appendingPathComponent("old.txt").path))
+    }
+
     private func makeTemporaryDirectory() throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

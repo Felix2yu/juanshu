@@ -2,11 +2,12 @@ import AppKit
 import Foundation
 import PreviewKit
 import SwiftUI
+import UserNotifications
 import ArchiveCore
 import ArchiveEngine
 
 @MainActor
-public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
     private var windows: [NSWindow: AppModel] = [:]
     private var pendingURL: URL?
     private var pendingCreationURLs: [URL] = []
@@ -33,6 +34,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     }
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
+        UNUserNotificationCenter.current().delegate = self
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in }
         AppSettings.shared.applyAppearance()
         AppSettings.shared.applyLanguage()
         if let pendingURL {
@@ -245,5 +248,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         PreviewLifecycle.prepareForTermination()
         for model in windows.values { model.close() }
         windows.removeAll()
+    }
+
+    nonisolated public func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .list])
     }
 }

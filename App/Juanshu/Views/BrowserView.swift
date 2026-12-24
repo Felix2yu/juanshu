@@ -943,8 +943,16 @@ struct ExtractionConfirmationView: View {
         effectivePlan.destinationDirectory
     }
 
-    private var hasFileCollision: Bool {
-        effectivePlan.layout == .singleFile && FileManager.default.fileExists(atPath: effectivePlan.targetURL.path)
+    private var targetAlreadyExists: Bool {
+        FileManager.default.fileExists(atPath: effectivePlan.targetURL.path)
+    }
+
+    private var targetIsDirectory: Bool {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: effectivePlan.targetURL.path, isDirectory: &isDirectory) else {
+            return false
+        }
+        return isDirectory.boolValue
     }
 
     private func chooseDestination() {
@@ -1047,21 +1055,20 @@ struct ExtractionConfirmationView: View {
                 }
             }
 
-            if hasFileCollision {
+            if targetAlreadyExists {
                 VStack(alignment: .leading, spacing: 8) {
-                    Label(L("目标文件已存在"), systemImage: "exclamationmark.triangle")
+                    Label(targetIsDirectory ? L("目标文件夹已存在") : L("目标文件已存在"), systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
+                    Text(L("选择“替换”会先把原有项目移到废纸篓，再写入解压内容。"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     Picker(L("冲突处理"), selection: $collisionPolicy) {
                         Text(L("保留两者")).tag(ArchiveExtractor.CollisionPolicy.keepBoth)
-                        Text(L("替换（原文件移到废纸篓）")).tag(ArchiveExtractor.CollisionPolicy.replace)
+                        Text(L("替换（原项目移到废纸篓）")).tag(ArchiveExtractor.CollisionPolicy.replace)
                     }
                     .pickerStyle(.radioGroup)
                     .focused($focusedField, equals: .collisionKeepBoth)
                 }
-            } else if FileManager.default.fileExists(atPath: effectivePlan.targetURL.path) {
-                Label(L("目标已存在，将自动使用“名称 2”等新名称，不覆盖现有内容。"), systemImage: "info.circle")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
             }
 
             HStack {

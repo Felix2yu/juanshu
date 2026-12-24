@@ -3,6 +3,7 @@ import Combine
 import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
+import UserNotifications
 import ArchiveCore
 import ArchiveEngine
 import PreviewKit
@@ -529,6 +530,7 @@ public final class AppModel: ObservableObject {
     }
 
     private func runOperation(_ operation: QueuedOperation) async {
+        let descriptor = operations.first { $0.id == operation.id }
         let progressHandler: ArchiveProgressHandler = { [weak self] progress in
             Task { @MainActor in
                 self?.updateOperation(operation.id) {
@@ -545,6 +547,13 @@ public final class AppModel: ObservableObject {
                 $0.estimatedSecondsRemaining = 0
                 $0.detail = "已完成"
             }
+            let body: String
+            if descriptor?.kind == .extract, let result = extractionResult, result.isPartial {
+                body = L("已保留可用文件，") + "\(result.failedPaths.count) " + L("个损坏条目未能解压")
+            } else {
+                body = "\(descriptor?.title ?? "") \(L("已完成"))"
+            }
+            notify(title: L("卷舒"), body: body)
         } catch is CancellationError {
             updateOperation(operation.id) { $0.status = .cancelled; $0.detail = "已取消" }
         } catch let error as ArchiveError where error == .cancelled {
@@ -552,11 +561,25 @@ public final class AppModel: ObservableObject {
         } catch {
             updateOperation(operation.id) { $0.status = .failed; $0.detail = error.localizedDescription }
             errorMessage = error.localizedDescription
+            notify(title: L("操作失败"), body: "\(descriptor?.title ?? "")：\(error.localizedDescription)")
         }
         operationTasks[operation.id] = nil
         activeOperationID = nil
         trimFinishedOperations()
         startNextOperationIfNeeded()
+    }
+
+    private func notify(title: String, body: String) {
+        guard settings.desktopNotifications else { return }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        let request = UNNotificationRequest(
+            identifier: "juanshu-\(UUID().uuidString)",
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(request) { _ in }
     }
 
     private func updateOperation(_ id: UUID, _ update: (inout ArchiveOperationDescriptor) -> Void) {

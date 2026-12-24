@@ -40,6 +40,9 @@ public final class AppSettings: ObservableObject {
     @Published public var revealAfterExtraction: Bool {
         didSet { persist() }
     }
+    @Published public var desktopNotifications: Bool {
+        didSet { persist() }
+    }
     @Published public var filenameEncoding: ArchiveFilenameEncoding {
         didSet { persist() }
     }
@@ -62,6 +65,7 @@ public final class AppSettings: ObservableObject {
         self.customDestination = defaults.url(forKey: Keys.customDestination)
         self.maximumPreviewSize = [64, 128, 256].contains(previewSize) ? previewSize : 128
         self.revealAfterExtraction = defaults.object(forKey: Keys.revealAfterExtraction) as? Bool ?? false
+        self.desktopNotifications = defaults.object(forKey: Keys.desktopNotifications) as? Bool ?? true
         let encoding = defaults.string(forKey: Keys.filenameEncoding).flatMap(ArchiveFilenameEncoding.init(rawValue:)) ?? .auto
         self.filenameEncoding = encoding
         self.appearance = defaults.string(forKey: Keys.appearance).flatMap(Appearance.init(rawValue:)) ?? .system
@@ -96,6 +100,7 @@ public final class AppSettings: ObservableObject {
         defaults.set(customDestination, forKey: Keys.customDestination)
         defaults.set(maximumPreviewSize, forKey: Keys.maximumPreviewSize)
         defaults.set(revealAfterExtraction, forKey: Keys.revealAfterExtraction)
+        defaults.set(desktopNotifications, forKey: Keys.desktopNotifications)
         defaults.set(filenameEncoding.rawValue, forKey: Keys.filenameEncoding)
         defaults.set(appearance.rawValue, forKey: Keys.appearance)
         defaults.set(language.rawValue, forKey: Keys.language)
@@ -132,6 +137,7 @@ public final class AppSettings: ObservableObject {
         static let customDestination = "JuanshuCustomDestination"
         static let maximumPreviewSize = "JuanshuMaximumPreviewSize"
         static let revealAfterExtraction = "JuanshuRevealAfterExtraction"
+        static let desktopNotifications = "JuanshuDesktopNotifications"
         static let filenameEncoding = "JuanshuFilenameEncoding"
         static let appearance = "JuanshuAppearance"
         static let language = "JuanshuLanguage"

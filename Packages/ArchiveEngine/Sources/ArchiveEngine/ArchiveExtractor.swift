@@ -93,41 +93,42 @@ public struct ArchiveExtractor: Sendable {
         // 包装目录布局会整体移动 staging 根，先把内部 .owner 标记删除，避免残留在交付目录里。
         try? fileManager.removeItem(at: stagingURL.appendingPathComponent(".owner"))
 
+        let source: URL
         switch plan.layout {
         case .wrappedDirectory:
-            let finalURL = ExtractionPlanner.uniqueURL(for: plan.targetURL)
-            try fileManager.moveItem(at: stagingURL, to: finalURL)
-            return ExtractionResult(plan: plan, finalURL: finalURL, failedPaths: failedPaths)
+            source = stagingURL
         case .singleDirectory:
-            let source = stagingURL.appendingPathComponent(plan.targetURL.lastPathComponent, isDirectory: true)
-            let finalURL = ExtractionPlanner.uniqueURL(for: plan.targetURL)
-            try fileManager.moveItem(at: source, to: finalURL)
-            return ExtractionResult(plan: plan, finalURL: finalURL, failedPaths: failedPaths)
+            source = stagingURL.appendingPathComponent(plan.targetURL.lastPathComponent, isDirectory: true)
         case .singleFile:
-            let source = stagingURL.appendingPathComponent(plan.targetURL.lastPathComponent)
-            let finalURL: URL
-            if collisionPolicy == .replace, fileManager.fileExists(atPath: plan.targetURL.path) {
-                var trashedURL: NSURL?
-                try fileManager.trashItem(at: plan.targetURL, resultingItemURL: &trashedURL)
-                do {
-                    try fileManager.moveItem(at: source, to: plan.targetURL)
-                } catch {
-                    if let trashedURL {
-                        do {
-                            try fileManager.moveItem(at: trashedURL as URL, to: plan.targetURL)
-                        } catch {
-                            throw error
-                        }
-                    }
-                    throw error
-                }
-                finalURL = plan.targetURL
-            } else {
-                finalURL = ExtractionPlanner.uniqueURL(for: plan.targetURL)
-                try fileManager.moveItem(at: source, to: finalURL)
-            }
-            return ExtractionResult(plan: plan, finalURL: finalURL, failedPaths: failedPaths)
+            source = stagingURL.appendingPathComponent(plan.targetURL.lastPathComponent)
         }
+        let finalURL = try finishAtTarget(plan.targetURL, from: source, collisionPolicy: collisionPolicy)
+        return ExtractionResult(plan: plan, finalURL: finalURL, failedPaths: failedPaths)
+    }
+
+    /// 统一处理三种布局的目标冲突：replace 将已有目标移入废纸篓（失败回滚），keepBoth 自动使用新名称。
+    private func finishAtTarget(
+        _ target: URL,
+        from source: URL,
+        collisionPolicy: CollisionPolicy
+    ) throws -> URL {
+        let fileManager = FileManager.default
+        if collisionPolicy == .replace, fileManager.fileExists(atPath: target.path) {
+            var trashedURL: NSURL?
+            try fileManager.trashItem(at: target, resultingItemURL: &trashedURL)
+            do {
+                try fileManager.moveItem(at: source, to: target)
+            } catch {
+                if let trashedURL {
+                    try? fileManager.moveItem(at: trashedURL as URL, to: target)
+                }
+                throw error
+            }
+            return target
+        }
+        let finalURL = ExtractionPlanner.uniqueURL(for: target)
+        try fileManager.moveItem(at: source, to: finalURL)
+        return finalURL
     }
 
     private func extractWithMonitoring(

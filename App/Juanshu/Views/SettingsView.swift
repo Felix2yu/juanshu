@@ -182,6 +182,7 @@ struct SettingsView: View {
                 }
 
                 Toggle(L("解压完成后在 Finder 中显示"), isOn: $settings.revealAfterExtraction)
+                Toggle(L("任务完成或失败时发送桌面通知"), isOn: $settings.desktopNotifications)
 
                 Section(L("会话密码")) {
                     VStack(alignment: .leading, spacing: 8) {

@@ -68,6 +68,7 @@ public enum JuanshuCLI {
         var positionals: [String] = []
         var values: [String: [String]] = [:]
         var flags: Set<String> = []
+        var wantsJSON = false
 
         func flag(_ name: String) -> Bool { flags.contains(name) }
 
@@ -88,6 +89,28 @@ public enum JuanshuCLI {
         var errorDescription: String? { message }
     }
 
+    /// MCP stdio 服务通过替换输出汇聚点捕获 CLI 的结构化输出，避免重复实现命令逻辑。
+    private static let outputSink = OutputSinkBox()
+
+    private final class OutputSinkBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var handler: ((String, FileHandle) -> Void)?
+        func set(_ handler: ((String, FileHandle) -> Void)?) {
+            lock.lock()
+            self.handler = handler
+            lock.unlock()
+        }
+        @discardableResult
+        func call(_ text: String, _ handle: FileHandle) -> Bool {
+            lock.lock()
+            let current = handler
+            lock.unlock()
+            guard let current else { return false }
+            current(text, handle)
+            return true
+        }
+    }
+
     public static func main() async {
         let status = await run()
         exit(status)
@@ -96,7 +119,9 @@ public enum JuanshuCLI {
     /// Returns 0 on success, 2 on usage errors, 1 on operation errors, and 130 on cancellation.
     @discardableResult
     public static func run(arguments: [String]? = nil) async -> Int32 {
-        let arguments = arguments ?? Array(CommandLine.arguments.dropFirst())
+        let rawArguments = arguments ?? Array(CommandLine.arguments.dropFirst())
+        let wantsJSON = rawArguments.contains("--json")
+        let arguments = rawArguments.filter { $0 != "--json" }
         do {
             if arguments.isEmpty || arguments == ["--help"] || arguments == ["-h"] || arguments == ["help"] {
                 write(helpText, to: .standardOutput)
@@ -116,7 +141,8 @@ public enum JuanshuCLI {
             guard let command = Command(rawValue: arguments[0]) else {
                 throw UsageError("未知子命令“\(arguments[0])”")
             }
-            let parsed = try parse(Array(arguments.dropFirst()), command: command)
+            var parsed = try parse(Array(arguments.dropFirst()), command: command)
+            parsed.wantsJSON = wantsJSON
             if parsed.flag("help") {
                 write(commandHelp(command), to: .standardOutput)
                 return 0
@@ -124,13 +150,25 @@ public enum JuanshuCLI {
             try await execute(command, parsed)
             return 0
         } catch is CancellationError {
-            write("卷舒：操作已取消", to: .standardError)
+            if wantsJSON {
+                writeJSON(["error": "操作已取消"], to: .standardError)
+            } else {
+                write("卷舒：操作已取消", to: .standardError)
+            }
             return 130
         } catch let error as UsageError {
-            write("卷舒：\(error.message)\n使用 --help 查看帮助。", to: .standardError)
+            if wantsJSON {
+                writeJSON(["error": error.message], to: .standardError)
+            } else {
+                write("卷舒：\(error.message)\n使用 --help 查看帮助。", to: .standardError)
+            }
             return 2
         } catch {
-            write("卷舒：\(error.localizedDescription)", to: .standardError)
+            if wantsJSON {
+                writeJSON(["error": error.localizedDescription], to: .standardError)
+            } else {
+                write("卷舒：\(error.localizedDescription)", to: .standardError)
+            }
             return 1
         }
     }
@@ -154,10 +192,12 @@ public enum JuanshuCLI {
           convert    转换归档格式
           entry-hash 条目级 CRC32 / SHA-256 清单
           diff       比较两个归档的差异
+          mcp        启动 MCP stdio 服务（--allow-write 启用写入工具）
 
         通用选项：
           -h, --help     显示帮助
           --version      显示版本
+          --json         以 JSON 输出结果（错误以 JSON 写入 stderr）
           help <子命令>  显示子命令帮助
 
         示例：
@@ -366,6 +406,17 @@ public enum JuanshuCLI {
         return (url, Array(parsed.positionals.dropFirst()))
     }
 
+    private static func mutationJSON(command: Command, result: ArchiveMutationResult) -> [String: Any] {
+        let files = result.entries.filter { !$0.isDirectory }.count
+        return [
+            "command": command.rawValue,
+            "archive": result.url.path,
+            "fileCount": files,
+            "directoryCount": result.entries.count - files,
+            "entries": result.entries.map(\.path)
+        ]
+    }
+
     private static func delete(_ parsed: ParsedArguments) async throws {
         let (url, paths) = try archiveAndPaths(parsed, command: .delete, minimumPaths: 1)
         let result = try await JuanshuAutomationSupport.mutate(
@@ -373,7 +424,11 @@ public enum JuanshuCLI {
             archive: url,
             password: try JuanshuAutomationSupport.password(parsed.value("password"))
         )
-        write(JuanshuAutomationSupport.mutationSummary(result), to: .standardOutput)
+        if parsed.wantsJSON {
+            writeJSON(mutationJSON(command: .delete, result: result))
+        } else {
+            write(JuanshuAutomationSupport.mutationSummary(result), to: .standardOutput)
+        }
     }
 
     private static func rename(_ parsed: ParsedArguments) async throws {
@@ -386,7 +441,11 @@ public enum JuanshuCLI {
             archive: url,
             password: try JuanshuAutomationSupport.password(parsed.value("password"))
         )
-        write(JuanshuAutomationSupport.mutationSummary(result), to: .standardOutput)
+        if parsed.wantsJSON {
+            writeJSON(mutationJSON(command: .rename, result: result))
+        } else {
+            write(JuanshuAutomationSupport.mutationSummary(result), to: .standardOutput)
+        }
     }
 
     private static func add(_ parsed: ParsedArguments) async throws {
@@ -404,7 +463,11 @@ public enum JuanshuCLI {
             archive: url,
             password: try JuanshuAutomationSupport.password(parsed.value("password"))
         )
-        write(JuanshuAutomationSupport.mutationSummary(result), to: .standardOutput)
+        if parsed.wantsJSON {
+            writeJSON(mutationJSON(command: .add, result: result))
+        } else {
+            write(JuanshuAutomationSupport.mutationSummary(result), to: .standardOutput)
+        }
     }
 
     private static func list(_ parsed: ParsedArguments) async throws {
@@ -414,7 +477,21 @@ public enum JuanshuCLI {
             password: try JuanshuAutomationSupport.password(parsed.value("password")),
             encoding: try JuanshuAutomationSupport.filenameEncoding(named: parsed.value("encoding"))
         )
-        write(JuanshuAutomationSupport.listSummary(archive: url, entries: entries), to: .standardOutput)
+        if parsed.wantsJSON {
+            let visible = entries.filter { !$0.isMetadata }
+            var object: [String: Any] = [
+                "command": "list",
+                "archive": url.path,
+                "fileCount": visible.filter { !$0.isDirectory }.count,
+                "directoryCount": visible.filter(\.isDirectory).count,
+                "uncompressedSize": visible.reduce(UInt64(0)) { $0 + $1.size },
+                "entries": visible.map(jsonEntry)
+            ]
+            if let format = ArchiveFormat.detect(from: url)?.rawValue { object["format"] = format }
+            writeJSON(object)
+        } else {
+            write(JuanshuAutomationSupport.listSummary(archive: url, entries: entries), to: .standardOutput)
+        }
     }
 
     private static func create(_ parsed: ParsedArguments) async throws {
@@ -443,7 +520,19 @@ public enum JuanshuCLI {
             privacyFiltering: !parsed.flag("no-privacy-filter")
         )
         let result = try await JuanshuAutomationSupport.create(format: format, inputs: inputs, output: outputURL, options: options)
-        write(JuanshuAutomationSupport.creationSummary(result), to: .standardOutput)
+        if parsed.wantsJSON {
+            writeJSON([
+                "command": "create",
+                "format": format.rawValue,
+                "outputs": result.outputURLs.map(\.path),
+                "includedFileCount": result.manifest.includedFileCount,
+                "excludedFileCount": result.manifest.excludedFileCount,
+                "includedBytes": result.manifest.includedBytes,
+                "tested": result.tested
+            ])
+        } else {
+            write(JuanshuAutomationSupport.creationSummary(result), to: .standardOutput)
+        }
     }
 
     private static func extract(_ parsed: ParsedArguments) async throws {
@@ -466,17 +555,32 @@ public enum JuanshuCLI {
             selectedPaths: parsed.values("include"),
             encoding: try JuanshuAutomationSupport.filenameEncoding(named: parsed.value("encoding"))
         )
-        var summary = "已解压：\(result.finalURL.path)\n\(result.plan.summary)"
-        if result.isPartial {
-            summary += "\n抢救模式：以下条目损坏未能解压：\(result.failedPaths.joined(separator: "、"))"
+        if parsed.wantsJSON {
+            writeJSON([
+                "command": "extract",
+                "archive": url.path,
+                "destination": result.finalURL.path,
+                "summary": result.plan.summary,
+                "partial": result.isPartial,
+                "failedPaths": result.failedPaths
+            ])
+        } else {
+            var summary = "已解压：\(result.finalURL.path)\n\(result.plan.summary)"
+            if result.isPartial {
+                summary += "\n抢救模式：以下条目损坏未能解压：\(result.failedPaths.joined(separator: "、"))"
+            }
+            write(summary, to: .standardOutput)
         }
-        write(summary, to: .standardOutput)
     }
 
     private static func test(_ parsed: ParsedArguments) async throws {
         let url = try singleArchive(parsed)
         try await JuanshuAutomationSupport.test(at: url, password: try JuanshuAutomationSupport.password(parsed.value("password")))
-        write("完整性测试通过：\(url.path)", to: .standardOutput)
+        if parsed.wantsJSON {
+            writeJSON(["command": "test", "archive": url.path, "ok": true])
+        } else {
+            write("完整性测试通过：\(url.path)", to: .standardOutput)
+        }
     }
 
     private static func hash(_ parsed: ParsedArguments) async throws {
@@ -499,9 +603,22 @@ public enum JuanshuCLI {
             algorithms = selected
         }
         let result = try await JuanshuAutomationSupport.checksum(at: url, algorithms: algorithms)
-        write(JuanshuAutomationSupport.checksumSummary(
-            archive: url, result: result, algorithms: algorithms
-        ), to: .standardOutput)
+        if parsed.wantsJSON {
+            var checksums: [String: String] = [:]
+            for (algorithm, value) in result.orderedValues {
+                checksums[algorithm.displayName] = value.uppercased()
+            }
+            writeJSON([
+                "command": "hash",
+                "archive": url.path,
+                "size": result.byteCount,
+                "checksums": checksums
+            ])
+        } else {
+            write(JuanshuAutomationSupport.checksumSummary(
+                archive: url, result: result, algorithms: algorithms
+            ), to: .standardOutput)
+        }
     }
 
     private static func open(_ parsed: ParsedArguments) throws {
@@ -518,7 +635,11 @@ public enum JuanshuCLI {
         guard process.terminationStatus == 0 else {
             throw ArchiveError.unsupportedOperation("无法调起卷舒（open 退出码 \(process.terminationStatus)）；请确认已注册 juanshu URL scheme")
         }
-        write("已请求卷舒打开：\(url.path)", to: .standardOutput)
+        if parsed.wantsJSON {
+            writeJSON(["command": "open", "archive": url.path, "url": openURL.absoluteString])
+        } else {
+            write("已请求卷舒打开：\(url.path)", to: .standardOutput)
+        }
     }
 
     private static func singleArchive(_ parsed: ParsedArguments) throws -> URL {
@@ -549,7 +670,23 @@ public enum JuanshuCLI {
             password: try JuanshuAutomationSupport.password(parsed.value("password")),
             options: options
         )
-        write(JuanshuAutomationSupport.grepSummary(result), to: .standardOutput)
+        if parsed.wantsJSON {
+            writeJSON([
+                "command": "grep",
+                "archive": url.path,
+                "pattern": options.pattern,
+                "matchedCount": result.matches.count,
+                "scannedEntries": result.scannedEntries,
+                "truncated": result.truncated,
+                "matches": result.matches.map { [
+                    "entryPath": $0.entryPath,
+                    "lineNumber": $0.lineNumber,
+                    "line": $0.line
+                ] }
+            ])
+        } else {
+            write(JuanshuAutomationSupport.grepSummary(result), to: .standardOutput)
+        }
     }
 
     private static func convert(_ parsed: ParsedArguments) async throws {
@@ -572,7 +709,17 @@ public enum JuanshuCLI {
         let result = try await JuanshuAutomationSupport.convert(
             at: url, to: format, output: output, password: password, options: creationOptions
         )
-        write(JuanshuAutomationSupport.conversionSummary(result), to: .standardOutput)
+        if parsed.wantsJSON {
+            writeJSON([
+                "command": "convert",
+                "source": result.sourceURL.path,
+                "outputs": result.outputURLs.map(\.path),
+                "format": result.format.rawValue,
+                "entryCount": result.entryCount
+            ])
+        } else {
+            write(JuanshuAutomationSupport.conversionSummary(result), to: .standardOutput)
+        }
     }
 
     private static func entryHash(_ parsed: ParsedArguments) async throws {
@@ -582,7 +729,20 @@ public enum JuanshuCLI {
             password: try JuanshuAutomationSupport.password(parsed.value("password")),
             includeSHA256: !parsed.flag("no-sha256")
         )
-        write(JuanshuAutomationSupport.entryDigestSummary(digests), to: .standardOutput)
+        if parsed.wantsJSON {
+            writeJSON([
+                "command": "entry-hash",
+                "archive": url.path,
+                "entries": digests.map { digest in
+                    var object: [String: Any] = ["path": digest.path, "size": digest.size]
+                    if let crc = digest.crc32 { object["crc32"] = crc.uppercased() }
+                    if let sha = digest.sha256 { object["sha256"] = sha.uppercased() }
+                    return object
+                }
+            ])
+        } else {
+            write(JuanshuAutomationSupport.entryDigestSummary(digests), to: .standardOutput)
+        }
     }
 
     private static func diff(_ parsed: ParsedArguments) async throws {
@@ -595,14 +755,609 @@ public enum JuanshuCLI {
         let result = try await JuanshuAutomationSupport.diff(
             left: left, right: right, leftPassword: leftPassword, rightPassword: rightPassword
         )
-        write(JuanshuAutomationSupport.diffSummary(result), to: .standardOutput)
+        if parsed.wantsJSON {
+            let entries: [[String: Any]] = result.entries.compactMap { entry in
+                guard entry.change != .unchanged else { return nil }
+                var object: [String: Any] = ["path": entry.path, "change": entry.change.rawValue]
+                if let size = entry.leftSize { object["leftSize"] = size }
+                if let size = entry.rightSize { object["rightSize"] = size }
+                return object
+            }
+            writeJSON([
+                "command": "diff",
+                "left": left.path,
+                "right": right.path,
+                "addedCount": result.addedCount,
+                "removedCount": result.removedCount,
+                "modifiedCount": result.modifiedCount,
+                "unchangedCount": result.unchangedCount,
+                "entries": entries
+            ])
+        } else {
+            write(JuanshuAutomationSupport.diffSummary(result), to: .standardOutput)
+        }
     }
 
     private static func write(_ text: String, to handle: FileHandle) {
+        if outputSink.call(text, handle) { return }
         let bytes = Array((text + "\n").utf8)
         bytes.withUnsafeBytes { buffer in
             // 直接写文件描述符：下游 `head` 等提前关闭管道时不会抛出 NSException。
             _ = Darwin.write(handle.fileDescriptor, buffer.baseAddress, buffer.count)
         }
+    }
+
+    private static func writeJSON(_ object: [String: Any], to handle: FileHandle = .standardOutput) {
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]),
+              let text = String(data: data, encoding: .utf8) else {
+            write("{\"error\":\"无法编码 JSON 结果\"}", to: handle)
+            return
+        }
+        write(text, to: handle)
+    }
+
+    private static func jsonEntry(_ entry: ArchiveEntry) -> [String: Any] {
+        var object: [String: Any] = [
+            "path": entry.path,
+            "isDirectory": entry.isDirectory,
+            "size": entry.size
+        ]
+        if let compressedSize = entry.compressedSize { object["compressedSize"] = compressedSize }
+        if let modifiedDate = entry.modifiedDate { object["modified"] = modifiedDate.formatted(.iso8601) }
+        if let method = entry.method { object["method"] = method }
+        if let crc32 = entry.crc32 { object["crc32"] = crc32.uppercased() }
+        object["encrypted"] = entry.isEncrypted
+        return object
+    }
+}
+
+// MARK: - MCP stdio 服务
+
+extension JuanshuCLI {
+    private static let mcpProtocolVersion = "2024-11-05"
+
+    private static let readOnlyToolNames: Set<String> = [
+        "juanshu_info", "juanshu_list", "juanshu_test", "juanshu_read",
+        "juanshu_grep", "juanshu_entry_hash", "juanshu_diff", "juanshu_hash"
+    ]
+
+    private static let writeToolNames: Set<String> = [
+        "juanshu_extract", "juanshu_create", "juanshu_convert",
+        "juanshu_delete", "juanshu_rename", "juanshu_add"
+    ]
+
+    public static func runMCP(arguments: [String]) async -> Int32 {
+        if arguments.contains("--help") || arguments.contains("-h") {
+            write("用法：juanshu mcp [--allow-write]\n\n通过 stdin/stdout 提供 MCP JSON-RPC stdio 服务。写入工具默认隐藏，需要 --allow-write 显式启用。", to: .standardError)
+            return 0
+        }
+        let unknown = arguments.filter { $0 != "--allow-write" }
+        if !unknown.isEmpty {
+            write("卷舒 MCP：未知选项“\(unknown[0])”；仅支持 --allow-write", to: .standardError)
+            return 2
+        }
+        let allowWrite = arguments.contains("--allow-write")
+        for await line in mcpStdinLines() {
+            guard let data = line.data(using: .utf8),
+                  let request = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                mcpWriteJSON([
+                    "jsonrpc": "2.0",
+                    "id": NSNull(),
+                    "error": ["code": -32700, "message": "JSON 解析失败"]
+                ])
+                continue
+            }
+            guard let id = request["id"], !(id is NSNull) else {
+                // 通知类消息（如 notifications/initialized）不返回响应。
+                continue
+            }
+            let method = request["method"] as? String ?? ""
+            let params = request["params"] as? [String: Any] ?? [:]
+            let response: [String: Any]
+            switch method {
+            case "initialize":
+                response = [
+                    "jsonrpc": "2.0", "id": id,
+                    "result": [
+                        "protocolVersion": mcpProtocolVersion,
+                        "capabilities": ["tools": [:]],
+                        "serverInfo": ["name": "juanshu", "version": "1.0"]
+                    ]
+                ]
+            case "ping":
+                response = ["jsonrpc": "2.0", "id": id, "result": [:]]
+            case "tools/list":
+                response = ["jsonrpc": "2.0", "id": id, "result": ["tools": mcpToolDefinitions(allowWrite: allowWrite)]]
+            case "tools/call":
+                let name = params["name"] as? String ?? ""
+                let args = params["arguments"] as? [String: Any] ?? [:]
+                let result = await mcpHandleToolCall(name: name, arguments: args, allowWrite: allowWrite)
+                response = ["jsonrpc": "2.0", "id": id, "result": result]
+            default:
+                response = [
+                    "jsonrpc": "2.0", "id": id,
+                    "error": ["code": -32601, "message": "未知方法：\(method)"]
+                ]
+            }
+            mcpWriteJSON(response)
+        }
+        return 0
+    }
+
+    private static func mcpStdinLines() -> AsyncStream<String> {
+        AsyncStream { continuation in
+            Task.detached(priority: .utility) {
+                let handle = FileHandle.standardInput
+                var buffer = Data()
+                while true {
+                    let data = handle.availableData
+                    if data.isEmpty { break }
+                    buffer.append(data)
+                    while let newline = buffer.firstIndex(of: 0x0A) {
+                        let line = Data(buffer.prefix(upTo: newline))
+                        buffer.removeSubrange(buffer.startIndex...newline)
+                        if !line.isEmpty, let text = String(data: line, encoding: .utf8) {
+                            continuation.yield(text)
+                        }
+                    }
+                }
+                if !buffer.isEmpty, let text = String(data: buffer, encoding: .utf8) {
+                    continuation.yield(text)
+                }
+                continuation.finish()
+            }
+        }
+    }
+
+    private static func mcpWriteJSON(_ object: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]),
+              let text = String(data: data, encoding: .utf8) else { return }
+        FileHandle.standardOutput.write(Data((text + "\n").utf8))
+    }
+
+    private static func mcpToolDefinitions(allowWrite: Bool) -> [[String: Any]] {
+        let password: [String: Any] = ["type": "string", "description": "加密归档密码"]
+        let path: [String: Any] = ["type": "string", "description": "本地归档路径"]
+        var tools: [[String: Any]] = [
+            [
+                "name": "juanshu_info",
+                "description": "读取归档摘要：格式、文件数、目录数、未压缩大小与是否加密，不返回条目列表。",
+                "inputSchema": ["type": "object", "required": ["path"],
+                                "properties": ["path": path, "password": password]]
+            ],
+            [
+                "name": "juanshu_list",
+                "description": "分页列出归档条目，支持 offset/limit（默认 200，上限 2000）与编码指定，避免大归档刷屏。",
+                "inputSchema": ["type": "object", "required": ["path"],
+                                "properties": ["path": path, "password": password,
+                                               "encoding": ["type": "string", "description": "auto/utf8/gb18030/big5/shift_jis/euc_kr/windows1252/windows1251"],
+                                               "offset": ["type": "integer", "minimum": 0],
+                                               "limit": ["type": "integer", "minimum": 1]]]
+            ],
+            [
+                "name": "juanshu_test",
+                "description": "执行归档完整性测试，不写入任何文件。",
+                "inputSchema": ["type": "object", "required": ["path"],
+                                "properties": ["path": path, "password": password]]
+            ],
+            [
+                "name": "juanshu_read",
+                "description": "读取归档内单个文本条目（UTF-8 文本或二进制 Hex 预览），默认最多 262144 字节，上限 4194304。",
+                "inputSchema": ["type": "object", "required": ["path", "entry"],
+                                "properties": ["path": path,
+                                               "entry": ["type": "string", "description": "归档内条目路径"],
+                                               "password": password,
+                                               "max_bytes": ["type": "integer", "minimum": 1]]]
+            ],
+            [
+                "name": "juanshu_grep",
+                "description": "在归档内文本文件中搜索关键词或正则表达式，返回文件路径、行号与行内容。",
+                "inputSchema": ["type": "object", "required": ["path", "pattern"],
+                                "properties": ["path": path,
+                                               "pattern": ["type": "string"],
+                                               "password": password,
+                                               "regex": ["type": "boolean"],
+                                               "case_sensitive": ["type": "boolean"],
+                                               "max_matches": ["type": "integer", "minimum": 1],
+                                               "include": ["type": "array", "items": ["type": "string"]]]]
+            ],
+            [
+                "name": "juanshu_entry_hash",
+                "description": "输出归档内每个文件的 CRC32 与 SHA-256 清单。",
+                "inputSchema": ["type": "object", "required": ["path"],
+                                "properties": ["path": path, "password": password,
+                                               "no_sha256": ["type": "boolean"]]]
+            ],
+            [
+                "name": "juanshu_diff",
+                "description": "比较两个归档的新增、删除与修改条目。",
+                "inputSchema": ["type": "object", "required": ["left", "right"],
+                                "properties": ["left": path, "right": path,
+                                               "password": password,
+                                               "left_password": ["type": "string"],
+                                               "right_password": ["type": "string"]]]
+            ],
+            [
+                "name": "juanshu_hash",
+                "description": "计算归档文件级哈希；支持 7zz 全部 10 种算法。",
+                "inputSchema": ["type": "object", "required": ["path"],
+                                "properties": ["path": path, "password": password,
+                                               "algorithm": ["type": "array", "items": ["type": "string"]],
+                                               "all": ["type": "boolean"]]]
+            ]
+        ]
+        if allowWrite {
+            tools.append(contentsOf: [
+                [
+                    "name": "juanshu_extract",
+                    "description": "安全解压到指定目录；支持选中条目、抢救模式与历史文件名编码，防路径穿越。",
+                    "inputSchema": ["type": "object", "required": ["path", "dest"],
+                                    "properties": ["path": path,
+                                                   "dest": ["type": "string", "description": "目标目录"],
+                                                   "password": password,
+                                                   "include": ["type": "array", "items": ["type": "string"]],
+                                                   "flatten": ["type": "boolean"],
+                                                   "skip_empty": ["type": "boolean"],
+                                                   "windows_safe": ["type": "boolean"],
+                                                   "keep_broken": ["type": "boolean"],
+                                                   "encoding": ["type": "string"]]]
+                ],
+                [
+                    "name": "juanshu_create",
+                    "description": "从文件或文件夹创建 ZIP/TAR/7z/Gzip/Bzip2/XZ 归档。",
+                    "inputSchema": ["type": "object", "required": ["inputs"],
+                                    "properties": ["inputs": ["type": "array", "items": ["type": "string"]],
+                                                   "format": ["type": "string"], "level": ["type": "integer"],
+                                                   "preset": ["type": "string"],
+                                                   "exclude": ["type": "array", "items": ["type": "string"]],
+                                                   "password": password, "solid": ["type": "boolean"],
+                                                   "split": ["type": "string"], "output": ["type": "string"],
+                                                   "no_privacy_filter": ["type": "boolean"]]]
+                ],
+                [
+                    "name": "juanshu_convert",
+                    "description": "将可读归档转换为另一种可创建格式。",
+                    "inputSchema": ["type": "object", "required": ["path", "format"],
+                                    "properties": ["path": path, "format": ["type": "string"],
+                                                   "output": ["type": "string"],
+                                                   "password": password, "level": ["type": "integer"]]]
+                ],
+                [
+                    "name": "juanshu_delete",
+                    "description": "从 ZIP/TAR/7z 归档删除指定条目，先在临时副本上操作再替换原包。",
+                    "inputSchema": ["type": "object", "required": ["path", "entries"],
+                                    "properties": ["path": path,
+                                                   "entries": ["type": "array", "items": ["type": "string"]],
+                                                   "password": password]]
+                ],
+                [
+                    "name": "juanshu_rename",
+                    "description": "重命名归档内单个条目。",
+                    "inputSchema": ["type": "object", "required": ["path", "from", "to"],
+                                    "properties": ["path": path,
+                                                   "from": ["type": "string"], "to": ["type": "string"],
+                                                   "password": password]]
+                ],
+                [
+                    "name": "juanshu_add",
+                    "description": "向归档添加或更新文件/文件夹，可用 as 指定归档内路径。",
+                    "inputSchema": ["type": "object", "required": ["path", "files"],
+                                    "properties": ["path": path,
+                                                   "files": ["type": "array", "items": ["type": "string"]],
+                                                   "as": ["type": "array", "items": ["type": "string"]],
+                                                   "password": password]]
+                ]
+            ])
+        }
+        return tools
+    }
+
+    private static func mcpToolResult(_ text: String, isError: Bool = false) -> [String: Any] {
+        ["content": [["type": "text", "text": text]], "isError": isError]
+    }
+
+    private static func mcpHandleToolCall(
+        name: String,
+        arguments: [String: Any],
+        allowWrite: Bool
+    ) async -> [String: Any] {
+        if writeToolNames.contains(name) && !allowWrite {
+            return mcpToolResult("写入工具未启用；请使用 juanshu mcp --allow-write 启动服务。", isError: true)
+        }
+        guard readOnlyToolNames.contains(name) || writeToolNames.contains(name) else {
+            return mcpToolResult("未知工具：\(name)", isError: true)
+        }
+        do {
+            if name == "juanshu_read" {
+                let text = try await mcpReadEntry(arguments)
+                return mcpToolResult(text)
+            }
+            let cliArguments = try mcpCLIArguments(for: name, arguments: arguments)
+            var stdoutText = ""
+            var stderrText = ""
+            JuanshuCLI.outputSink.set { text, handle in
+                if handle === FileHandle.standardOutput {
+                    stdoutText += text + "\n"
+                } else {
+                    stderrText += text + "\n"
+                }
+            }
+            defer { JuanshuCLI.outputSink.set(nil) }
+            let status = await JuanshuCLI.run(arguments: cliArguments + ["--json"])
+            guard status == 0 else {
+                return mcpToolResult(stderrText.trimmingCharacters(in: .whitespacesAndNewlines), isError: true)
+            }
+            let trimmed = stdoutText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text: String
+            switch name {
+            case "juanshu_list":
+                text = mcpPageList(trimmed, arguments: arguments)
+            case "juanshu_info":
+                text = mcpArchiveInfo(trimmed)
+            default:
+                text = trimmed
+            }
+            return mcpToolResult(text)
+        } catch {
+            return mcpToolResult(error.localizedDescription, isError: true)
+        }
+    }
+
+    private static func mcpString(_ value: Any?, key: String, required: Bool = false) throws -> String? {
+        guard let value else {
+            if required { throw ArchiveError.unsupportedOperation("缺少必填参数：\(key)") }
+            return nil
+        }
+        guard let text = value as? String, !text.isEmpty else {
+            throw ArchiveError.unsupportedOperation("参数 \(key) 必须是非空字符串")
+        }
+        return text
+    }
+
+    private static func mcpBool(_ value: Any?, key: String) throws -> Bool {
+        guard let value else { return false }
+        guard let bool = value as? Bool else {
+            throw ArchiveError.unsupportedOperation("参数 \(key) 必须是布尔值")
+        }
+        return bool
+    }
+
+    private static func mcpInt(_ value: Any?, key: String) throws -> Int? {
+        guard let value else { return nil }
+        guard let number = value as? NSNumber else {
+            throw ArchiveError.unsupportedOperation("参数 \(key) 必须是整数")
+        }
+        return number.intValue
+    }
+
+    private static func mcpStrings(_ value: Any?, key: String, required: Bool = false) throws -> [String] {
+        guard let value else {
+            if required { throw ArchiveError.unsupportedOperation("缺少必填参数：\(key)") }
+            return []
+        }
+        guard let array = value as? [Any] else {
+            throw ArchiveError.unsupportedOperation("参数 \(key) 必须是字符串数组")
+        }
+        return try array.map { item in
+            guard let text = item as? String, !text.isEmpty else {
+                throw ArchiveError.unsupportedOperation("参数 \(key) 包含无效字符串")
+            }
+            return text
+        }
+    }
+
+    private static func mcpAppend(_ args: inout [String], option: String, value: String?) throws {
+        guard let value, !value.isEmpty else { return }
+        args.append("--\(option)")
+        args.append(value)
+    }
+
+    private static func mcpAppendFlag(_ args: inout [String], flag: String, value: Any?, key: String) throws {
+        if try mcpBool(value, key: key) { args.append("--\(flag)") }
+    }
+
+    private static func mcpCLIArguments(for name: String, arguments: [String: Any]) throws -> [String] {
+        var args = [String]()
+        switch name {
+        case "juanshu_info", "juanshu_list", "juanshu_test", "juanshu_entry_hash", "juanshu_hash":
+            let command: String
+            switch name {
+            case "juanshu_info", "juanshu_list": command = "list"
+            case "juanshu_test": command = "test"
+            case "juanshu_entry_hash": command = "entry-hash"
+            default: command = "hash"
+            }
+            args.append(command)
+            args.append(try mcpString(arguments["path"], key: "path", required: true)!)
+            try mcpAppend(&args, option: "password", value: mcpString(arguments["password"], key: "password"))
+            if let encoding = try mcpString(arguments["encoding"], key: "encoding") {
+                try mcpAppend(&args, option: "encoding", value: encoding)
+            }
+            if name == "juanshu_entry_hash" {
+                try mcpAppendFlag(&args, flag: "no-sha256", value: arguments["no_sha256"], key: "no_sha256")
+            }
+            if name == "juanshu_hash" {
+                try mcpAppendFlag(&args, flag: "all", value: arguments["all"], key: "all")
+                for algorithm in try mcpStrings(arguments["algorithm"], key: "algorithm") {
+                    args.append("--algorithm")
+                    args.append(algorithm)
+                }
+            }
+        case "juanshu_grep":
+            args.append("grep")
+            args.append(try mcpString(arguments["path"], key: "path", required: true)!)
+            args.append(try mcpString(arguments["pattern"], key: "pattern", required: true)!)
+            try mcpAppend(&args, option: "password", value: mcpString(arguments["password"], key: "password"))
+            try mcpAppendFlag(&args, flag: "regex", value: arguments["regex"], key: "regex")
+            try mcpAppendFlag(&args, flag: "case-sensitive", value: arguments["case_sensitive"], key: "case_sensitive")
+            if let maxMatches = try mcpInt(arguments["max_matches"], key: "max_matches") {
+                try mcpAppend(&args, option: "max-matches", value: String(maxMatches))
+            }
+            for ext in try mcpStrings(arguments["include"], key: "include") {
+                args.append("--include")
+                args.append(ext)
+            }
+        case "juanshu_diff":
+            args.append("diff")
+            args.append(try mcpString(arguments["left"], key: "left", required: true)!)
+            args.append(try mcpString(arguments["right"], key: "right", required: true)!)
+            try mcpAppend(&args, option: "password", value: mcpString(arguments["password"], key: "password"))
+            try mcpAppend(&args, option: "left-password", value: mcpString(arguments["left_password"], key: "left_password"))
+            try mcpAppend(&args, option: "right-password", value: mcpString(arguments["right_password"], key: "right_password"))
+        case "juanshu_extract":
+            args.append("extract")
+            args.append(try mcpString(arguments["path"], key: "path", required: true)!)
+            try mcpAppend(&args, option: "output", value: mcpString(arguments["dest"], key: "dest", required: true))
+            try mcpAppend(&args, option: "password", value: mcpString(arguments["password"], key: "password"))
+            try mcpAppend(&args, option: "encoding", value: mcpString(arguments["encoding"], key: "encoding"))
+            for path in try mcpStrings(arguments["include"], key: "include") {
+                args.append("--include")
+                args.append(path)
+            }
+            try mcpAppendFlag(&args, flag: "flatten", value: arguments["flatten"], key: "flatten")
+            try mcpAppendFlag(&args, flag: "skip-empty", value: arguments["skip_empty"], key: "skip_empty")
+            if arguments["windows_safe"] != nil {
+                let windowsSafe = try mcpBool(arguments["windows_safe"], key: "windows_safe")
+                if !windowsSafe { args.append("--no-windows-safe") }
+            }
+            try mcpAppendFlag(&args, flag: "keep-broken", value: arguments["keep_broken"], key: "keep_broken")
+        case "juanshu_create":
+            args.append("create")
+            args.append(contentsOf: try mcpStrings(arguments["inputs"], key: "inputs", required: true))
+            try mcpAppend(&args, option: "format", value: mcpString(arguments["format"], key: "format"))
+            if let level = try mcpInt(arguments["level"], key: "level") {
+                try mcpAppend(&args, option: "level", value: String(level))
+            }
+            try mcpAppend(&args, option: "preset", value: mcpString(arguments["preset"], key: "preset"))
+            try mcpAppend(&args, option: "password", value: mcpString(arguments["password"], key: "password"))
+            try mcpAppend(&args, option: "split", value: mcpString(arguments["split"], key: "split"))
+            try mcpAppend(&args, option: "output", value: mcpString(arguments["output"], key: "output"))
+            if arguments["solid"] != nil {
+                let solid = try mcpBool(arguments["solid"], key: "solid")
+                args.append(solid ? "--solid" : "--no-solid")
+            }
+            try mcpAppendFlag(&args, flag: "no-privacy-filter", value: arguments["no_privacy_filter"], key: "no_privacy_filter")
+            for rule in try mcpStrings(arguments["exclude"], key: "exclude") {
+                args.append("--exclude")
+                args.append(rule)
+            }
+        case "juanshu_convert":
+            args.append("convert")
+            args.append(try mcpString(arguments["path"], key: "path", required: true)!)
+            try mcpAppend(&args, option: "format", value: mcpString(arguments["format"], key: "format", required: true))
+            try mcpAppend(&args, option: "output", value: mcpString(arguments["output"], key: "output"))
+            try mcpAppend(&args, option: "password", value: mcpString(arguments["password"], key: "password"))
+            if let level = try mcpInt(arguments["level"], key: "level") {
+                try mcpAppend(&args, option: "level", value: String(level))
+            }
+        case "juanshu_delete":
+            args.append("delete")
+            args.append(try mcpString(arguments["path"], key: "path", required: true)!)
+            args.append(contentsOf: try mcpStrings(arguments["entries"], key: "entries", required: true))
+            try mcpAppend(&args, option: "password", value: mcpString(arguments["password"], key: "password"))
+        case "juanshu_rename":
+            args.append("rename")
+            args.append(try mcpString(arguments["path"], key: "path", required: true)!)
+            args.append(try mcpString(arguments["from"], key: "from", required: true)!)
+            args.append(try mcpString(arguments["to"], key: "to", required: true)!)
+            try mcpAppend(&args, option: "password", value: mcpString(arguments["password"], key: "password"))
+        case "juanshu_add":
+            args.append("add")
+            args.append(try mcpString(arguments["path"], key: "path", required: true)!)
+            args.append(contentsOf: try mcpStrings(arguments["files"], key: "files", required: true))
+            for path in try mcpStrings(arguments["as"], key: "as") {
+                args.append("--as")
+                args.append(path)
+            }
+            try mcpAppend(&args, option: "password", value: mcpString(arguments["password"], key: "password"))
+        default:
+            throw ArchiveError.unsupportedOperation("未知工具：\(name)")
+        }
+        return args
+    }
+
+    private static func mcpJSONDict(_ text: String) -> [String: Any] {
+        guard let data = text.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+        return object
+    }
+
+    private static func mcpPageList(_ text: String, arguments: [String: Any]) -> String {
+        let object = mcpJSONDict(text)
+        let entries = object["entries"] as? [[String: Any]] ?? []
+        let offset = max(0, (try? mcpInt(arguments["offset"], key: "offset")) ?? 0)
+        let requested = (try? mcpInt(arguments["limit"], key: "limit")) ?? 200
+        let limit = min(2000, max(1, requested))
+        let end = min(entries.count, offset + limit)
+        let slice = offset < end ? Array(entries[offset..<end]) : []
+        var result: [String: Any] = [
+            "archive": object["archive"] as? String ?? "",
+            "total": entries.count,
+            "offset": offset,
+            "entries": slice
+        ]
+        if end < entries.count { result["next_offset"] = end }
+        if let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys, .withoutEscapingSlashes]),
+           let json = String(data: data, encoding: .utf8) { return json }
+        return text
+    }
+
+    private static func mcpArchiveInfo(_ text: String) -> String {
+        let object = mcpJSONDict(text)
+        let entries = object["entries"] as? [[String: Any]] ?? []
+        var result: [String: Any] = [
+            "archive": object["archive"] as? String ?? "",
+            "fileCount": object["fileCount"] as? Int ?? 0,
+            "directoryCount": object["directoryCount"] as? Int ?? 0,
+            "uncompressedSize": object["uncompressedSize"] as? UInt64 ?? 0,
+            "encrypted": entries.contains { ($0["encrypted"] as? Bool) == true }
+        ]
+        if let format = object["format"] { result["format"] = format }
+        if let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys, .withoutEscapingSlashes]),
+           let json = String(data: data, encoding: .utf8) { return json }
+        return text
+    }
+
+    private static func mcpReadEntry(_ arguments: [String: Any]) async throws -> String {
+        let path = try mcpString(arguments["path"], key: "path", required: true)!
+        let entryPath = try mcpString(arguments["entry"], key: "entry", required: true)!
+        let password = try mcpString(arguments["password"], key: "password")
+        let maxBytes = min(4_194_304, max(1, (try? mcpInt(arguments["max_bytes"], key: "max_bytes")) ?? 262_144))
+        let url = try JuanshuAutomationSupport.existingFileURL(path, label: "归档")
+        let entries = try await JuanshuAutomationSupport.list(at: url, password: password, encoding: .auto)
+        guard let entry = entries.first(where: { $0.path == entryPath || $0.enginePath == entryPath }) else {
+            throw ArchiveError.unsupportedOperation("归档中没有匹配的条目：\(entryPath)")
+        }
+        guard !entry.isDirectory, !entry.isSymbolicLink else {
+            throw ArchiveError.unsupportedOperation("该条目不是可直接读取的普通文件：\(entryPath)")
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("juanshu-mcp-read-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let target = directory.appendingPathComponent("payload")
+        try await SevenZipEngine().extractEntry(
+            entry, from: url, password: password, to: target, maximumSize: UInt64(maxBytes)
+        )
+        let data = try Data(contentsOf: target)
+        let truncated = entry.size > UInt64(data.count)
+        var result: [String: Any] = [
+            "path": entry.path,
+            "size": entry.size,
+            "returnedBytes": data.count,
+            "truncated": truncated
+        ]
+        if let text = String(data: data, encoding: .utf8) {
+            result["encoding"] = "utf8"
+            result["content"] = text
+        } else {
+            let previewCount = min(data.count, 2048)
+            result["encoding"] = "hex"
+            result["content"] = data.prefix(previewCount).map { String(format: "%02x", $0) }.joined()
+        }
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys, .withoutEscapingSlashes]),
+              let json = String(data: jsonData, encoding: .utf8) else {
+            throw ArchiveError.unsupportedOperation("无法编码读取结果")
+        }
+        return json
     }
 }
