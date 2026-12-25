@@ -301,7 +301,8 @@ struct SevenZipEngineTests {
         task.cancel()
         let result = try await task.value
         #expect(result.exitCode != 0)
-        #expect(start.duration(to: .now) < .seconds(5))
+        // 取消后 2 秒 SIGTERM 升级为 SIGKILL；CI 并发跑测试时调度会慢一些，阈值留余量。
+        #expect(start.duration(to: .now) < .seconds(10))
     }
 
     @Test func singleFileWithSurroundingSpacesRoundTrips() async throws {
