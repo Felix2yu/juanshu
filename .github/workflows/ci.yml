@@ -19,12 +19,13 @@ permissions:
   contents: read
 
 jobs:
-  # Each job gets a fresh checkout: swift test and xcodebuild must not share
-  # Packages/*/build/, or the generated CAcl.modulemap goes missing.
-  packages:
-    name: Swift 包测试
+  # 一次 xcode-27 runner 调用完成包测试、工程一致性检查、App 编译与打包。
+  # swift test 使用仓库外的 scratch-path，避免在 Packages/*/.build 留下产物；
+  # xcodebuild 前仍清理一次，保证不会复用 SwiftPM 的中间产物导致 modulemap 丢失。
+  build:
+    name: 构建、测试与打包
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
@@ -36,39 +37,17 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Cache SwiftPM dependencies
-        uses: actions/cache@v6
-        with:
-          path: |
-            .build/checkouts
-            .build/repositories
-            .build/artifacts
-            ~/.swiftpm
-          key: swiftpm-${{ runner.os }}-${{ hashFiles('Package.resolved') }}
-          restore-keys: swiftpm-${{ runner.os }}-
-
       - name: 编译并测试三个 Swift 包
+        timeout-minutes: 30
         run: |
           for package in ArchiveCore ArchiveEngine PreviewKit; do
             echo "=== $package ==="
-            swift test --package-path "Packages/$package" || exit 1
+            swift test --package-path "Packages/$package" \
+              --scratch-path "$RUNNER_TEMP/swiftpm/$package" || exit 1
           done
 
-  app:
-    name: macOS App 编译
-    runs-on: xcode-27
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Use the newest installed Xcode
-        run: |
-          xcode=$(find /Applications -maxdepth 1 -name 'Xcode*.app' -print | sort -V | tail -1)
-          sudo xcode-select -s "$xcode/Contents/Developer"
-          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
-          xcodebuild -version
-
       - name: 从 project.yml 生成工程（含 scheme）
+        timeout-minutes: 10
         run: |
           if ! command -v xcodegen >/dev/null 2>&1 || [ "$(xcodegen --version 2>/dev/null | awk '{print $2}')" != "$XCODEGEN_VERSION" ]; then
             curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip" -o "$RUNNER_TEMP/xcodegen.zip"
@@ -80,7 +59,18 @@ jobs:
           python3 scripts/normalize-project.py Juanshu.xcodeproj/project.pbxproj
           test -f Juanshu.xcodeproj/xcshareddata/xcschemes/Juanshu.xcscheme
 
+      # project.yml 是工程事实来源；xcodegen 重新生成后应无 diff。
+      - name: 校验工程一致性
+        timeout-minutes: 5
+        run: |
+          if ! git diff --quiet -- Juanshu.xcodeproj; then
+            echo "::error::Juanshu.xcodeproj 与 project.yml 不一致，请触发「重新生成 Xcode 工程」工作流。"
+            git diff -- Juanshu.xcodeproj | head -200
+            exit 1
+          fi
+
       - name: 校验 plist / schema / 工程文件
+        timeout-minutes: 5
         run: |
           plutil -lint App/Info.plist \
             App/FinderExtension/Info.plist \
@@ -90,9 +80,10 @@ jobs:
             Juanshu.xcodeproj/project.pbxproj
 
       - name: 编译 App（Release, ad-hoc 自用）
+        timeout-minutes: 30
         run: |
           # self-hosted runner 上的 SwiftPM 中间产物缓存会让模块解析失败，先清理。
-          rm -rf Packages/*/build .build
+          rm -rf Packages/*/.build Packages/*/build .build
           # 用 scheme 而非 target，让 Xcode 按依赖图正确设置本地 SwiftPM 包的模块搜索路径。
           xcodebuild \
             -project Juanshu.xcodeproj \
@@ -105,6 +96,7 @@ jobs:
             build
 
       - name: 校验产物签名与结构
+        timeout-minutes: 5
         run: |
           APP=".build/derived/Build/Products/Release/卷舒.app"
           test -d "$APP" || { echo "找不到 卷舒.app 产物" >&2; exit 1; }
@@ -116,6 +108,7 @@ jobs:
           test -f "$APP/Contents/Library/Spotlight/JuanshuSpotlightImporter.mdimporter/Contents/Resources/schema.xml"
 
       - name: 打包 App
+        timeout-minutes: 5
         run: |
           APP=".build/derived/Build/Products/Release/卷舒.app"
           ditto -c -k --sequesterRsrc --keepParent \
@@ -129,27 +122,3 @@ jobs:
           path: .build/derived/*.zip
           if-no-files-found: error
           retention-days: 14
-
-  # project.yml 是工程事实来源；xcodegen 重新生成后应无 diff。
-  project:
-    name: 工程一致性
-    runs-on: xcode-27
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: 生成工程并检查一致性
-        run: |
-          if ! command -v xcodegen >/dev/null 2>&1 || [ "$(xcodegen --version 2>/dev/null | awk '{print $2}')" != "$XCODEGEN_VERSION" ]; then
-            curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip" -o "$RUNNER_TEMP/xcodegen.zip"
-            unzip -q -o "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
-            export PATH="$RUNNER_TEMP/xcodegen/bin:$PATH"
-          fi
-          xcodegen --version
-          xcodegen generate
-          python3 scripts/normalize-project.py Juanshu.xcodeproj/project.pbxproj
-          if ! git diff --quiet -- Juanshu.xcodeproj; then
-            echo "::error::Juanshu.xcodeproj 与 project.yml 不一致，请触发「重新生成 Xcode 工程」工作流。"
-            git diff -- Juanshu.xcodeproj | head -200
-            exit 1
-          fi
