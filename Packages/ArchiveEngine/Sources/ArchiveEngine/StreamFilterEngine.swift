@@ -88,17 +88,19 @@ public actor StreamFilterEngine: ArchiveEngine {
             let writer = try PreviewFileWriter(destinationURL: destinationURL, maximumSize: maximumSize)
             let decoder = Task.detached(priority: .utility) {
                 defer { pipe.closeWrite() }
-                let inputFD = try openRead(archiveURL)
-                defer { _ = close(inputFD) }
-                try StreamFilter.decompress(kind, inputFD: inputFD, outputFD: pipe.writeFD, shouldCancel: {
-                    Task.isCancelled
-                })
+                try await runStreamBlocking { isCancelled in
+                    let inputFD = try openRead(archiveURL)
+                    defer { _ = close(inputFD) }
+                    try StreamFilter.decompress(kind, inputFD: inputFD, outputFD: pipe.writeFD, shouldCancel: isCancelled)
+                }
             }
             do {
-                try readPipe(into: pipe.readFD) { pointer, count in
-                    _ = writer.append(Data(bytes: pointer, count: count))
+                try await runStreamBlocking { _ in
+                    try readPipe(into: pipe.readFD) { pointer, count in
+                        _ = writer.append(Data(bytes: pointer, count: count))
+                    }
+                    try writer.finish()
                 }
-                try writer.finish()
                 try await decoder.value
             } catch {
                 try? await decoder.value
@@ -107,16 +109,14 @@ public actor StreamFilterEngine: ArchiveEngine {
         case .compoundTar(let kind):
             let target = destinationURL
             let selected = Set([entry.enginePath])
-            try await Task.detached(priority: .utility) {
-                try await self.extractTar(
-                    from: archiveURL,
-                    kind: kind,
-                    to: target,
-                    paths: selected,
-                    options: .default,
-                    singleFileDestination: true
-                )
-            }.value
+            try await extractTar(
+                from: archiveURL,
+                kind: kind,
+                to: target,
+                paths: selected,
+                options: .default,
+                singleFileDestination: true
+            )
         }
     }
 
@@ -175,16 +175,18 @@ public actor StreamFilterEngine: ArchiveEngine {
             defer { pipe.closeRead() }
             let decoder = Task.detached(priority: .utility) {
                 defer { pipe.closeWrite() }
-                let inputFD = try openRead(archiveURL)
-                defer { _ = close(inputFD) }
-                try StreamFilter.decompress(kind, inputFD: inputFD, outputFD: pipe.writeFD, shouldCancel: {
-                    Task.isCancelled
-                })
+                try await runStreamBlocking { isCancelled in
+                    let inputFD = try openRead(archiveURL)
+                    defer { _ = close(inputFD) }
+                    try StreamFilter.decompress(kind, inputFD: inputFD, outputFD: pipe.writeFD, shouldCancel: isCancelled)
+                }
             }
             let outputFD = try openWrite(target)
             defer { _ = close(outputFD) }
             do {
-                try copyFD(pipe.readFD, to: outputFD)
+                try await runStreamBlocking { _ in
+                    try copyFD(pipe.readFD, to: outputFD)
+                }
                 try await decoder.value
             } catch {
                 try? await decoder.value
@@ -192,16 +194,14 @@ public actor StreamFilterEngine: ArchiveEngine {
             }
             try ArchivePathValidator.validateExtractedTree(at: destinationURL)
         case .compoundTar(let kind):
-            try await Task.detached(priority: .utility) {
-                try await self.extractTar(
-                    from: archiveURL,
-                    kind: kind,
-                    to: destinationURL,
-                    paths: Set(paths),
-                    options: options,
-                    singleFileDestination: false
-                )
-            }.value
+            try await extractTar(
+                from: archiveURL,
+                kind: kind,
+                to: destinationURL,
+                paths: Set(paths),
+                options: options,
+                singleFileDestination: false
+            )
         }
         onProgress?(ArchiveProgress(fractionCompleted: 1, estimatedSecondsRemaining: 0))
     }
@@ -290,20 +290,22 @@ public actor StreamFilterEngine: ArchiveEngine {
             let totalBytes = manifest.includedBytes
             let producer = Task.detached(priority: .utility) { [onProgress] in
                 defer { pipe.closeWrite() }
-                try StreamTar.write(
-                    items: items, to: pipe.writeFD,
-                    progress: { bytes in
-                        onProgress?(ArchiveProgress(fractionCompleted: min(0.9, Double(bytes) / Double(max(1, totalBytes)) * 0.9)))
-                        return true
-                    },
-                    shouldCancel: { Task.isCancelled }
-                )
+                try await runStreamBlocking { isCancelled in
+                    try StreamTar.write(
+                        items: items, to: pipe.writeFD,
+                        progress: { bytes in
+                            onProgress?(ArchiveProgress(fractionCompleted: min(0.9, Double(bytes) / Double(max(1, totalBytes)) * 0.9)))
+                            return true
+                        },
+                        shouldCancel: isCancelled
+                    )
+                }
             }
             let compressor = Task.detached(priority: .utility) {
                 defer { pipe.closeRead() }
-                try StreamFilter.compress(kind, level: level, inputFD: pipe.readFD, outputFD: destinationFD, shouldCancel: {
-                    Task.isCancelled
-                })
+                try await runStreamBlocking { isCancelled in
+                    try StreamFilter.compress(kind, level: level, inputFD: pipe.readFD, outputFD: destinationFD, shouldCancel: isCancelled)
+                }
             }
             do {
                 try await compressor.value
@@ -314,13 +316,11 @@ public actor StreamFilterEngine: ArchiveEngine {
             }
         } else {
             let inputURL = manifest.included[0].url
-            try await Task.detached(priority: .utility) {
+            try await runStreamBlocking { isCancelled in
                 let inputFD = try openRead(inputURL)
                 defer { _ = close(inputFD) }
-                try StreamFilter.compress(kind, level: level, inputFD: inputFD, outputFD: destinationFD, shouldCancel: {
-                    Task.isCancelled
-                })
-            }.value
+                try StreamFilter.compress(kind, level: level, inputFD: inputFD, outputFD: destinationFD, shouldCancel: isCancelled)
+            }
         }
         try Task.checkCancellation()
         _ = close(outputFD)
@@ -340,16 +340,14 @@ public actor StreamFilterEngine: ArchiveEngine {
 
     public func testArchive(at url: URL, password: String?, onProgress: ArchiveProgressHandler?) async throws {
         guard let context = Self.context(for: url) else { throw ArchiveError.unsupportedFormat }
-        try await Task.detached(priority: .utility) {
+        try await runStreamBlocking { isCancelled in
             let inputFD = try openRead(url)
             defer { _ = close(inputFD) }
             let sinkFD = open("/dev/null", O_WRONLY)
             guard sinkFD >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
             defer { _ = close(sinkFD) }
-            try StreamFilter.decompress(context.filter, inputFD: inputFD, outputFD: sinkFD, shouldCancel: {
-                Task.isCancelled
-            })
-        }.value
+            try StreamFilter.decompress(context.filter, inputFD: inputFD, outputFD: sinkFD, shouldCancel: isCancelled)
+        }
         onProgress?(ArchiveProgress(fractionCompleted: 1, estimatedSecondsRemaining: 0))
     }
 
@@ -372,22 +370,22 @@ public actor StreamFilterEngine: ArchiveEngine {
     // MARK: - 内部流式装配
 
     private func readTarEntries(url: URL, kind: StreamFilterKind) async throws -> [ArchiveEntry] {
-        try await Task.detached(priority: .utility) {
-            let pipe = try StreamTar.Pipe()
-            defer { pipe.closeRead() }
-            let decoder = Task.detached(priority: .utility) {
-                defer { pipe.closeWrite() }
+        let pipe = try StreamTar.Pipe()
+        defer { pipe.closeRead() }
+        let decoder = Task.detached(priority: .utility) {
+            defer { pipe.closeWrite() }
+            try await runStreamBlocking { isCancelled in
                 let inputFD = try openRead(url)
                 defer { _ = close(inputFD) }
-                try StreamFilter.decompress(kind, inputFD: inputFD, outputFD: pipe.writeFD, shouldCancel: {
-                    Task.isCancelled
-                })
+                try StreamFilter.decompress(kind, inputFD: inputFD, outputFD: pipe.writeFD, shouldCancel: isCancelled)
             }
-            var entries: [ArchiveEntry] = []
-            do {
+        }
+        do {
+            let entries = try await runStreamBlocking { isCancelled -> [ArchiveEntry] in
+                var entries: [ArchiveEntry] = []
                 try StreamTar.read(
                     from: pipe.readFD,
-                    shouldCancel: { Task.isCancelled },
+                    shouldCancel: isCancelled,
                     onStart: { record in
                         let entry = record.archiveEntry
                         if !entry.isMetadata { entries.append(entry) }
@@ -395,14 +393,15 @@ public actor StreamFilterEngine: ArchiveEngine {
                     onData: { _, _, _ in },
                     onEnd: { _ in }
                 )
-                try await decoder.value
-            } catch {
-                try? await decoder.value
-                throw error
+                return entries
             }
+            try await decoder.value
             try ArchivePathValidator.validate(entries)
             return entries
-        }.value
+        } catch {
+            try? await decoder.value
+            throw error
+        }
     }
 
     private func extractTar(
@@ -418,61 +417,63 @@ public actor StreamFilterEngine: ArchiveEngine {
         var activeHandle: FileHandle?
         let decoder = Task.detached(priority: .utility) {
             defer { pipe.closeWrite() }
-            let inputFD = try openRead(archiveURL)
-            defer { _ = close(inputFD) }
-            try StreamFilter.decompress(kind, inputFD: inputFD, outputFD: pipe.writeFD, shouldCancel: {
-                Task.isCancelled
-            })
+            try await runStreamBlocking { isCancelled in
+                let inputFD = try openRead(archiveURL)
+                defer { _ = close(inputFD) }
+                try StreamFilter.decompress(kind, inputFD: inputFD, outputFD: pipe.writeFD, shouldCancel: isCancelled)
+            }
         }
         do {
-            try StreamTar.read(
-                from: pipe.readFD,
-                shouldCancel: { Task.isCancelled },
-                onStart: { record in
-                    let entry = record.archiveEntry
-                    if entry.isMetadata || (!paths.isEmpty && !paths.contains(entry.enginePath)) { return }
-                    try ArchivePathValidator.validate([entry])
-                    if let target = record.linkTarget {
-                        let parent = Array(entry.pathComponents.dropLast())
-                        try ArchivePathValidator.validateSymbolicLinkTarget(
-                            target, relativeToParent: parent, path: entry.path
-                        )
-                    }
-                    var relative = entry.path
-                    if options.flattenDirectories { relative = entry.name }
-                    let targetURL = singleFileDestination
-                        ? destinationURL
-                        : destinationURL.appendingPathComponent(relative)
-                    if entry.isDirectory {
-                        if !singleFileDestination && !options.skipEmptyDirectories {
-                            try FileManager.default.createDirectory(at: targetURL, withIntermediateDirectories: true)
+            try await runStreamBlocking { isCancelled in
+                try StreamTar.read(
+                    from: pipe.readFD,
+                    shouldCancel: isCancelled,
+                    onStart: { record in
+                        let entry = record.archiveEntry
+                        if entry.isMetadata || (!paths.isEmpty && !paths.contains(entry.enginePath)) { return }
+                        try ArchivePathValidator.validate([entry])
+                        if let target = record.linkTarget {
+                            let parent = Array(entry.pathComponents.dropLast())
+                            try ArchivePathValidator.validateSymbolicLinkTarget(
+                                target, relativeToParent: parent, path: entry.path
+                            )
                         }
-                        return
+                        var relative = entry.path
+                        if options.flattenDirectories { relative = entry.name }
+                        let targetURL = singleFileDestination
+                            ? destinationURL
+                            : destinationURL.appendingPathComponent(relative)
+                        if entry.isDirectory {
+                            if !singleFileDestination && !options.skipEmptyDirectories {
+                                try FileManager.default.createDirectory(at: targetURL, withIntermediateDirectories: true)
+                            }
+                            return
+                        }
+                        if singleFileDestination && entry.isSymbolicLink { return }
+                        try FileManager.default.createDirectory(
+                            at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true
+                        )
+                        if FileManager.default.fileExists(atPath: targetURL.path) {
+                            try FileManager.default.removeItem(at: targetURL)
+                        }
+                        if entry.isSymbolicLink, let target = record.linkTarget {
+                            try FileManager.default.createSymbolicLink(atPath: targetURL.path, withDestinationPath: target)
+                            return
+                        }
+                        guard FileManager.default.createFile(atPath: targetURL.path, contents: nil) else {
+                            throw ArchiveError.corruptedArchive
+                        }
+                        activeHandle = try FileHandle(forWritingTo: targetURL)
+                    },
+                    onData: { _, pointer, count in
+                        try activeHandle?.write(contentsOf: Data(bytes: pointer, count: count))
+                    },
+                    onEnd: { _ in
+                        try activeHandle?.close()
+                        activeHandle = nil
                     }
-                    if singleFileDestination && entry.isSymbolicLink { return }
-                    try FileManager.default.createDirectory(
-                        at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true
-                    )
-                    if FileManager.default.fileExists(atPath: targetURL.path) {
-                        try FileManager.default.removeItem(at: targetURL)
-                    }
-                    if entry.isSymbolicLink, let target = record.linkTarget {
-                        try FileManager.default.createSymbolicLink(atPath: targetURL.path, withDestinationPath: target)
-                        return
-                    }
-                    guard FileManager.default.createFile(atPath: targetURL.path, contents: nil) else {
-                        throw ArchiveError.corruptedArchive
-                    }
-                    activeHandle = try FileHandle(forWritingTo: targetURL)
-                },
-                onData: { _, pointer, count in
-                    try activeHandle?.write(contentsOf: Data(bytes: pointer, count: count))
-                },
-                onEnd: { _ in
-                    try activeHandle?.close()
-                    activeHandle = nil
-                }
-            )
+                )
+            }
             try await decoder.value
             if !singleFileDestination {
                 try ArchivePathValidator.validateExtractedTree(at: destinationURL)
@@ -483,6 +484,60 @@ public actor StreamFilterEngine: ArchiveEngine {
             try? await decoder.value
             throw error
         }
+    }
+}
+
+// MARK: - 阻塞 I/O 调度
+
+/// 流式过滤器的管道读写是同步阻塞调用。直接放在 `Task.detached` 的协作线程里，
+/// 并发任务一多就会占满 Swift 并发线程池：写端阻塞等读端，读端任务却还在排队等线程。
+/// 统一交给 libdispatch 并发队列执行，再桥接回 async，避免线程池饥饿死锁。
+private let streamBlockingQueue = DispatchQueue(
+    label: "juanshu.stream-filter.blocking",
+    qos: .utility,
+    attributes: .concurrent
+)
+
+private final class StreamBlockingBox<T>: @unchecked Sendable {
+    let body: () throws -> T
+    init(_ body: @escaping () throws -> T) { self.body = body }
+}
+
+private final class StreamCancellationFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        lock.unlock()
+    }
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+}
+
+private func runStreamBlocking<T: Sendable>(
+    _ body: @escaping (_ isCancelled: @escaping @Sendable () -> Bool) throws -> T
+) async throws -> T {
+    let flag = StreamCancellationFlag()
+    let isCancelled: @Sendable () -> Bool = { flag.isCancelled }
+    let box = StreamBlockingBox { try body(isCancelled) }
+    return try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { continuation in
+            streamBlockingQueue.async {
+                do {
+                    continuation.resume(returning: try box.body())
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    } onCancel: {
+        flag.cancel()
     }
 }
 
