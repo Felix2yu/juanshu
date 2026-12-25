@@ -74,6 +74,9 @@ struct NewArchiveSheet: View {
                         Text("LZFSE").tag(ArchiveFormat.lzfse)
                     }
                     .pickerStyle(.menu)
+                    .onChange(of: format) { _, newValue in
+                        handleFormatChange(newValue)
+                    }
                     if format == .tar {
                         Picker(L("TAR 压缩"), selection: $tarFilter) {
                             Text(L("不压缩")).tag(Optional<StreamFilterKind>.none)
@@ -82,9 +85,6 @@ struct NewArchiveSheet: View {
                             }
                         }
                         .pickerStyle(.menu)
-                    }
-                    .onChange(of: format) { _, newValue in
-                        handleFormatChange(newValue)
                     }
 
                     presetPicker
