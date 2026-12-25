@@ -51,7 +51,7 @@ GitHub Actions 在 macOS runner 上完成本机做不到的验证：
 - 哈希支持 7zz 全部 10 种算法：CRC32、CRC64、SHA-256、SHA-1、BLAKE2sp、MD5、XXH64、SHA-384、SHA-512、SHA3-256。校验结果面板显示全部算法，CLI `hash --all` 或 `--algorithm <算法>`，快捷指令可指定算法列表；SHA-256/CRC32 仍走应用内流式计算以保留进度。
 - 命令行新增 `grep`、`convert`、`entry-hash`、`diff` 子命令，全部子命令支持 `--json` 结构化输出（错误以 JSON 写入 stderr）；`juanshu mcp` 提供 MCP stdio 服务，8 个只读工具默认可用，6 个写入工具需显式 `--allow-write`。Finder 右键新增「智能解压到此处」与「压缩为 ZIP」。
 - 目录解析流式消费 7zz `-slt` 输出，索引构建在后台线程完成；列表按展开状态扁平化并惰性渲染，十万级条目不会阻塞主线程。
-- 复合 tar（`.tar.gz`/`.tgz`/`.tar.bz2`/`.tbz2`/`.tar.xz`/`.txz`/`.tar.zst`/`.tzst`/`.tar.lz4`/`.tlz4`/`.tar.br`/`.tbr`/`.tar.lzfse`/`.tlzfse`）以流式管道浏览、解压与检索，不再生成中间 `.tar` 临时文件；创建方面，gzip/bzip2/xz 由 7zz 两阶段生成，zstd/LZ4/Brotli/LZFSE 由内置 C 流式过滤器与 `StreamTar` 通过 POSIX 管道直连，同样不落中间 `.tar`。内置依赖为 vendored `zstd 1.6.0`、`lz4 1.11.1`（仅 `lib/`，BSD-2-Clause）、`brotli 1.2.1` 及系统 `Compression.framework` 的 LZFSE，保留 7zz 作为主内核。
+- 复合 tar（`.tar.gz`/`.tgz`/`.tar.bz2`/`.tbz2`/`.tar.xz`/`.txz`/`.tar.zst`/`.tzst`/`.tar.lz4`/`.tlz4`/`.tar.br`/`.tbr`/`.tar.lzfse`/`.tlzfse`）以流式管道浏览、解压与检索，不再生成中间 `.tar` 临时文件；创建方面，gzip/bzip2/xz 由 7zz 两阶段生成，zstd/LZ4/Brotli/LZFSE 由内置 C 流式过滤器与 `StreamTar` 通过 POSIX 管道直连，同样不落中间 `.tar`。内置依赖为 vendored `zstd 1.6.0`、`lz4 1.12.0`（仅 `lib/`，BSD-2-Clause）、`brotli 1.2.1` 及系统 `Compression.framework` 的 LZFSE，保留 7zz 作为主内核。
 - 支持多窗口对照、单实例激活与同归档窗口复用；拖入归档直接打开、拖入普通文件/文件夹直达新建归档；列表行可拖出到 Finder 按需解压。
 - 设置中可切换跟随系统 / 浅色 / 深色外观，以及简体中文 / English 界面语言（即时生效）；可选任务完成或失败时发送桌面通知。
 
