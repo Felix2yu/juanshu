@@ -461,6 +461,13 @@ private final class ProcessCapture: @unchecked Sendable {
 
     func setContinuation(_ continuation: CheckedContinuation<ProcessResult, Error>) {
         lock.lock()
+        // 进程可能在 continuation 注册完成前就已退出并产出 result；
+        // 此时 finishIfReady 已经跑过，直接补发结果，避免 continuation 永久悬挂。
+        if let result {
+            lock.unlock()
+            continuation.resume(returning: result)
+            return
+        }
         self.continuation = continuation
         lock.unlock()
         finishIfReady()
