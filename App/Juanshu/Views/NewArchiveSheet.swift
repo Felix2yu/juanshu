@@ -84,14 +84,7 @@ struct NewArchiveSheet: View {
                         .pickerStyle(.menu)
                     }
                     .onChange(of: format) { _, newValue in
-                        if newValue.capabilities?.supportsPassword != true {
-                            usePassword = false
-                            password = ""
-                        }
-                        if newValue != .sevenZip { encryptHeaders = false }
-                        let newPresets = CompressionPreset.presets(for: newValue)
-                        let recommended = newPresets.first { $0.id.hasSuffix("recommended") } ?? newPresets.first
-                        if let recommended { apply(recommended) }
+                        handleFormatChange(newValue)
                     }
 
                     presetPicker
@@ -364,6 +357,19 @@ struct NewArchiveSheet: View {
             return manifest.includedFileCount == 1 && manifest.included.allSatisfy { !$0.isDirectory }
         }
         return manifest.includedFileCount > 0
+    }
+
+    /// 切换格式时重置不兼容的选项并套用推荐预设。
+    /// 单独成方法，避免 SwiftUI 视图构建器里的闭包过复杂导致类型检查超时。
+    private func handleFormatChange(_ newValue: ArchiveFormat) {
+        if newValue.capabilities?.supportsPassword != true {
+            usePassword = false
+            password = ""
+        }
+        if newValue != .sevenZip { encryptHeaders = false }
+        let newPresets = CompressionPreset.presets(for: newValue)
+        let recommended = newPresets.first { $0.id.hasSuffix("recommended") } ?? newPresets.first
+        if let recommended { apply(recommended) }
     }
 
     private func apply(_ preset: CompressionPreset) {
