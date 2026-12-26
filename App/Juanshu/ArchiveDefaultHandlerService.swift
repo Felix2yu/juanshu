@@ -33,7 +33,7 @@ final class ArchiveDefaultHandlerService: ObservableObject {
         ContentType(identifier: "public.iso-image", displayName: "ISO", fileExtensions: "iso"),
         ContentType(identifier: "com.apple.disk-image-udif", displayName: "DMG", fileExtensions: "dmg"),
         ContentType(identifier: "com.apple.xar-archive", displayName: "XAR", fileExtensions: "xar"),
-        ContentType(identifier: "com.apple.installer-package-archive", displayName: "PKG", fileExtensions: "pkg"),
+        // PKG 由系统 Installer.app 以 apple-default-no-override 声明，不允许更改默认打开方式。
         ContentType(identifier: "com.microsoft.wim-archive", displayName: "WIM", fileExtensions: "wim"),
         ContentType(identifier: "public.cpio-archive", displayName: "CPIO", fileExtensions: "cpio"),
         ContentType(identifier: "public.z-archive", displayName: "Z", fileExtensions: "Z")
@@ -55,10 +55,11 @@ final class ArchiveDefaultHandlerService: ObservableObject {
             throw HandlerError.registrationFailed(status: registrationStatus)
         }
 
-        var failures: [(ContentType, Error)] = []
+        var unrecognized: [String] = []
+        var assignmentFailures: [(ContentType, Error)] = []
         for contentType in Self.supportedContentTypes {
             guard let type = UTType(contentType.identifier) else {
-                failures.append((contentType, HandlerError.unknownContentType))
+                unrecognized.append(contentType.displayName)
                 continue
             }
             do {
@@ -67,14 +68,17 @@ final class ArchiveDefaultHandlerService: ObservableObject {
                     toOpen: type
                 )
             } catch {
-                failures.append((contentType, error))
+                assignmentFailures.append((contentType, error))
             }
         }
 
         refreshStatus()
-        if let firstFailure = failures.first {
-            let names = failures.map(\.0.displayName).joined(separator: "、")
-            throw HandlerError.assignmentFailed(names: names, underlying: firstFailure.1)
+        if !unrecognized.isEmpty || !assignmentFailures.isEmpty {
+            throw HandlerError.assignmentFailed(
+                unrecognized: unrecognized,
+                denied: assignmentFailures.map(\.0.displayName),
+                underlying: assignmentFailures.first?.1
+            )
         }
     }
 
@@ -88,18 +92,23 @@ final class ArchiveDefaultHandlerService: ObservableObject {
 }
 
 private enum HandlerError: LocalizedError {
-    case unknownContentType
     case registrationFailed(status: OSStatus)
-    case assignmentFailed(names: String, underlying: Error)
+    case assignmentFailed(unrecognized: [String], denied: [String], underlying: Error?)
 
     var errorDescription: String? {
         switch self {
-        case .unknownContentType:
-            "系统无法识别其中一种归档格式。"
         case .registrationFailed(let status):
-            "卷舒未能完成系统注册（错误码 \(status)）。"
-        case .assignmentFailed(let names, let underlying):
-            "以下格式的默认打开方式未能更改：\(names)。\(underlying.localizedDescription)"
+            return "卷舒未能完成系统注册（错误码 \(status)）。"
+        case .assignmentFailed(let unrecognized, let denied, let underlying):
+            var parts: [String] = []
+            if !unrecognized.isEmpty {
+                parts.append("系统无法识别以下归档格式：\(unrecognized.joined(separator: "、"))。")
+            }
+            if !denied.isEmpty {
+                let reason = underlying.map { "。\($0.localizedDescription)" } ?? "。"
+                parts.append("以下格式的默认打开方式未能更改：\(denied.joined(separator: "、"))\(reason)")
+            }
+            return parts.joined(separator: " ")
         }
     }
 }

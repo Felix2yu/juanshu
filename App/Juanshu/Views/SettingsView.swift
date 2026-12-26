@@ -208,7 +208,7 @@ struct SettingsView: View {
 
                 Section(L("Finder 打开方式")) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(L("一键将 ZIP、TAR、Gzip、Bzip2、XZ、7z 和 RAR 的默认打开方式设为卷舒。"))
+                        Text(L("一键将 21 种归档格式的默认打开方式设为卷舒：ZIP、TAR、Gzip/Bzip2/XZ/Zstandard 及其复合 tar，以及 7z、RAR、LZMA、CAB、LZH、ISO、DMG、XAR、WIM、CPIO、Z。"))
                             .foregroundStyle(.secondary)
 
                         HStack(spacing: 12) {
@@ -221,7 +221,7 @@ struct SettingsView: View {
                             }
                         }
 
-                        Text(L("支持扩展名：zip、tar、gz、tgz、bz2、tbz2、xz、txz、zst、lz4、br、lzfse 及复合 tar、7z、rar"))
+                        Text(L("覆盖扩展名：zip、tar、gz、tgz、bz2、tbz2、xz、txz、zst、tzst、lzma、7z、rar、cab、lzh、iso、dmg、xar、wim、cpio、Z"))
                             .font(.caption)
                             .foregroundStyle(.tertiary)
 
