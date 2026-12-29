@@ -109,6 +109,19 @@ struct OperationStatusView: View {
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                if let detail = operation.detail, !detail.isEmpty {
+                    HStack(spacing: 6) {
+                        if let secondary = operation.secondaryProgress {
+                            ProgressView(value: secondary)
+                                .frame(width: 72)
+                                .controlSize(.mini)
+                        }
+                        Text(detail)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
             }
             Spacer()
             Button(L("取消"), action: onCancel)
@@ -239,6 +252,11 @@ struct PasswordPromptView: View {
     @State private var password = ""
     @FocusState private var isFocused: Bool
 
+    private var sessionCandidates: [SecurePassword] {
+        guard let url = model.pendingArchiveURL else { return [] }
+        return model.passwordStore.candidates(for: url)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Image(systemName: "lock.shield")
@@ -251,9 +269,28 @@ struct PasswordPromptView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
+            HStack(spacing: 10) {
+                Menu {
+                    ForEach(Array(sessionCandidates.enumerated()), id: \.offset) { index, candidate in
+                        Button("\(L("会话密码")) \(index + 1)") {
+                            password = candidate.reveal()
+                            isFocused = true
+                        }
+                    }
+                } label: {
+                    Label(L("从会话密码中选择"), systemImage: "key")
+                }
+                .disabled(sessionCandidates.isEmpty)
+                Text(sessionCandidates.isEmpty
+                     ? L("本次会话没有记住的密码")
+                     : L("点选可回填，仍可编辑"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             SecureField(L("密码"), text: $password)
                 .textFieldStyle(.roundedBorder)
                 .focused($isFocused)
+                .onSubmit { submit() }
             if let passwordError = model.passwordError {
                 Text(passwordError)
                     .font(.callout)
@@ -268,19 +305,23 @@ struct PasswordPromptView: View {
                     clearField()
                     model.cancelPasswordPrompt()
                 }
-                Button(L("打开")) {
-                    let entered = password
-                    clearField()
-                    model.retryWithPassword(entered)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(password.isEmpty)
+                Button(L("打开")) { submit() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(password.isEmpty)
             }
         }
         .padding(24)
         .frame(width: 420)
         .onAppear { isFocused = true }
         .onDisappear { clearField() }
+    }
+
+    private func submit() {
+        guard !password.isEmpty else { return }
+        let entered = password
+        clearField()
+        model.retryWithPassword(entered)
     }
 
     private func clearField() {

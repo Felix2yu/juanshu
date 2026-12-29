@@ -42,8 +42,12 @@ public struct ArchiveExtractor: Sendable {
     ) async throws -> ExtractionResult {
         try ArchivePathValidator.validate(entries)
         let requestedPaths = selectedPaths.map { Set($0) }
-        let targetEntries = requestedPaths == nil ? entries : entries.filter { requestedPaths!.contains($0.enginePath) }
+        let targetEntries = requestedPaths == nil ? entries : entries.filter {
+            requestedPaths!.contains($0.enginePath) || requestedPaths!.contains($0.path)
+        }
         guard !targetEntries.isEmpty else { throw ArchiveError.emptyArchive }
+        // 传给引擎的一律是 7zz 原始路径；调用方可能传展示路径或 enginePath。
+        let enginePaths = requestedPaths == nil ? [] : targetEntries.map(\.enginePath)
 
         let plan = try ExtractionPlanner.plan(
             archiveURL: archiveURL,
@@ -65,7 +69,7 @@ public struct ArchiveExtractor: Sendable {
 
         let failedPaths = try await extractWithMonitoring(
             from: archiveURL,
-            paths: selectedPaths ?? [],
+            paths: enginePaths,
             password: password,
             to: stagingURL,
             options: options,
@@ -195,6 +199,8 @@ public struct ArchiveExtractor: Sendable {
         var pairs: [String: String] = [:]
         for entry in entries {
             guard let rawPath = entry.rawPath, rawPath != entry.path else { continue }
+            // 仅 `./` 前缀或重复斜杠差异时磁盘路径本来就和展示路径一致，无需重命名。
+            guard ArchivePathValidator.normalizedDisplayPath(rawPath) != entry.path else { continue }
             pairs[rawPath] = entry.path
             // 补齐未显式列出的中间目录，避免只重命名文件而留下乱码父目录。
             let rawParts = rawPath.split(separator: "/").map(String.init)

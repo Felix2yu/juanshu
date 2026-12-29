@@ -9,6 +9,7 @@ public final class AppSettings: ObservableObject {
     public enum DefaultDestination: String, CaseIterable, Identifiable {
         case besideArchive
         case downloads
+        case desktop
         case custom
 
         public var id: String { rawValue }
@@ -17,6 +18,7 @@ public final class AppSettings: ObservableObject {
             switch self {
             case .besideArchive: "压缩包旁边"
             case .downloads: "下载文件夹"
+            case .desktop: "桌面"
             case .custom: "自选文件夹"
             }
         }
@@ -88,6 +90,8 @@ public final class AppSettings: ObservableObject {
             archiveURL.deletingLastPathComponent()
         case .downloads:
             FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        case .desktop:
+            FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
         case .custom:
             customDestination
         }

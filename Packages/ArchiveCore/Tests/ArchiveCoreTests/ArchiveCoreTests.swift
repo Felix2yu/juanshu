@@ -53,6 +53,71 @@ struct ArchiveListParserTests {
             try ArchiveListParser.parse(output)
         }
     }
+
+    @Test func normalizesDotPrefixAndWindowsBackslashes() throws {
+        let output = """
+        Path = ./dir/a.txt
+        Size = 1
+        CRC = 00000000
+
+        Path = win\\sub\\b.txt
+        Size = 2
+        CRC = 1234ABCD
+        """
+        let entries = try ArchiveListParser.parse(output)
+        #expect(entries[0].path == "dir/a.txt")
+        #expect(entries[0].enginePath == "./dir/a.txt")
+        #expect(entries[1].path == "win/sub/b.txt")
+        #expect(entries[1].enginePath == "win\\sub\\b.txt")
+    }
+
+    @Test func normalizationDoesNotHideTraversal() {
+        #expect(ArchivePathValidator.normalizedDisplayPath("./../secret") == "../secret")
+        #expect(ArchivePathValidator.normalizedDisplayPath("..\\secret") == "../secret")
+        #expect(ArchivePathValidator.normalizedDisplayPath("/etc/passwd") == "/etc/passwd")
+    }
+}
+
+@Suite("ArchiveSafety")
+struct ArchiveSafetyTests {
+    @Test func flagsDangerousOpenTypes() {
+        #expect(ArchiveOpenSafety.requiresConfirmation(fileName: "Install.pkg"))
+        #expect(ArchiveOpenSafety.requiresConfirmation(fileName: "run.command"))
+        #expect(ArchiveOpenSafety.requiresConfirmation(fileName: "script.SH"))
+        #expect(ArchiveOpenSafety.requiresConfirmation(fileName: "App.app"))
+        #expect(!ArchiveOpenSafety.requiresConfirmation(fileName: "readme.txt"))
+        #expect(!ArchiveOpenSafety.requiresConfirmation(fileName: "photo.png"))
+    }
+
+    @Test func rejectsAllZeroCrc() {
+        #expect(!ArchiveChecksum.isUsableCRC32("00000000"))
+        #expect(!ArchiveChecksum.isUsableCRC32(""))
+        #expect(!ArchiveChecksum.isUsableCRC32(nil))
+        #expect(!ArchiveChecksum.isUsableCRC32("XYZ"))
+        #expect(ArchiveChecksum.isUsableCRC32("1234ABCD"))
+        #expect(ArchiveChecksum.isUsableCRC32("1234abcd"))
+    }
+
+    @Test func cleanupRemovesOnlyStaleDirectories() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("juanshu-cleanup-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fresh = root.appendingPathComponent("fresh", isDirectory: true)
+        let stale = root.appendingPathComponent("stale", isDirectory: true)
+        let file = root.appendingPathComponent("plain.txt")
+        try FileManager.default.createDirectory(at: fresh, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: stale, withIntermediateDirectories: true)
+        try "x".write(to: file, atomically: true, encoding: .utf8)
+        let old = Date(timeIntervalSinceNow: -10 * 24 * 60 * 60)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: stale.path)
+
+        let removed = ArchiveTemporaryCleanup.cleanupStaleDirectories(in: root)
+        #expect(removed == 1)
+        #expect(FileManager.default.fileExists(atPath: fresh.path))
+        #expect(!FileManager.default.fileExists(atPath: stale.path))
+        #expect(FileManager.default.fileExists(atPath: file.path))
+    }
 }
 
 @Suite("ExtractionPlanner")

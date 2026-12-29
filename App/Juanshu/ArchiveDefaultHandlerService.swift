@@ -6,12 +6,20 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class ArchiveDefaultHandlerService: ObservableObject {
-    struct ContentType: Identifiable {
+    struct ContentType: Identifiable, Hashable {
         let identifier: String
         let displayName: String
         let fileExtensions: String
 
         var id: String { identifier }
+    }
+
+    struct AssociationReport: Sendable {
+        let changed: [String]
+        let alreadyApplied: [String]
+        let failed: [String]
+        let rolledBack: [String]
+        let unresolved: [String]
     }
 
     static let supportedContentTypes: [ContentType] = [
@@ -40,6 +48,7 @@ final class ArchiveDefaultHandlerService: ObservableObject {
     ]
 
     @Published private(set) var associatedCount = 0
+    @Published private(set) var lastReport: AssociationReport?
 
     init() {
         refreshStatus()
@@ -49,17 +58,27 @@ final class ArchiveDefaultHandlerService: ObservableObject {
         associatedCount == Self.supportedContentTypes.count
     }
 
+    /// 记录每个类型原来的默认应用；中途失败时回滚已改动的类型，避免留下半套关联。
     func setAsDefault() async throws {
         let registrationStatus = LSRegisterURL(Bundle.main.bundleURL as CFURL, true)
         guard registrationStatus == noErr else {
             throw HandlerError.registrationFailed(status: registrationStatus)
         }
 
+        let ownBundle = Bundle.main.bundleURL.standardizedFileURL
         var unrecognized: [String] = []
         var assignmentFailures: [(ContentType, Error)] = []
+        var changed: [(ContentType, UTType, URL?)] = []
+        var alreadyApplied: [String] = []
+
         for contentType in Self.supportedContentTypes {
             guard let type = UTType(contentType.identifier) else {
                 unrecognized.append(contentType.displayName)
+                continue
+            }
+            let original = NSWorkspace.shared.urlForApplication(toOpen: type)?.standardizedFileURL
+            if original == ownBundle {
+                alreadyApplied.append(contentType.displayName)
                 continue
             }
             do {
@@ -67,19 +86,51 @@ final class ArchiveDefaultHandlerService: ObservableObject {
                     at: Bundle.main.bundleURL,
                     toOpen: type
                 )
+                changed.append((contentType, type, original))
             } catch {
                 assignmentFailures.append((contentType, error))
             }
         }
 
-        refreshStatus()
         if !unrecognized.isEmpty || !assignmentFailures.isEmpty {
+            // 回滚本次已成功修改的项；原来没有默认应用的项无法恢复，单独报告。
+            var rolledBack: [String] = []
+            var unresolved: [String] = []
+            for (contentType, type, original) in changed {
+                guard let original, original != ownBundle else {
+                    unresolved.append(contentType.displayName)
+                    continue
+                }
+                do {
+                    try await NSWorkspace.shared.setDefaultApplication(at: original, toOpen: type)
+                    rolledBack.append(contentType.displayName)
+                } catch {
+                    unresolved.append(contentType.displayName)
+                }
+            }
+            refreshStatus()
+            let report = AssociationReport(
+                changed: [],
+                alreadyApplied: alreadyApplied,
+                failed: unrecognized + assignmentFailures.map(\.0.displayName),
+                rolledBack: rolledBack,
+                unresolved: unresolved
+            )
+            lastReport = report
             throw HandlerError.assignmentFailed(
-                unrecognized: unrecognized,
-                denied: assignmentFailures.map(\.0.displayName),
+                report: report,
                 underlying: assignmentFailures.first?.1
             )
         }
+
+        lastReport = AssociationReport(
+            changed: changed.map(\.0.displayName),
+            alreadyApplied: alreadyApplied,
+            failed: [],
+            rolledBack: [],
+            unresolved: []
+        )
+        refreshStatus()
     }
 
     func refreshStatus() {
@@ -93,21 +144,26 @@ final class ArchiveDefaultHandlerService: ObservableObject {
 
 private enum HandlerError: LocalizedError {
     case registrationFailed(status: OSStatus)
-    case assignmentFailed(unrecognized: [String], denied: [String], underlying: Error?)
+    case assignmentFailed(report: ArchiveDefaultHandlerService.AssociationReport, underlying: Error?)
 
     var errorDescription: String? {
         switch self {
         case .registrationFailed(let status):
-            return "卷舒未能完成系统注册（错误码 \(status)）。"
-        case .assignmentFailed(let unrecognized, let denied, let underlying):
+            return "卷舒未能完成系统注册（错误码 \(status)），未修改任何默认应用。可稍后点击按钮重试。"
+        case .assignmentFailed(let report, let underlying):
             var parts: [String] = []
-            if !unrecognized.isEmpty {
-                parts.append("系统无法识别以下归档格式：\(unrecognized.joined(separator: "、"))。")
+            let failed = report.failed
+            if !failed.isEmpty {
+                let reason = underlying.map { "（\($0.localizedDescription)）" } ?? ""
+                parts.append("以下格式未能设为卷舒打开：\(failed.joined(separator: "、"))\(reason)")
             }
-            if !denied.isEmpty {
-                let reason = underlying.map { "。\($0.localizedDescription)" } ?? "。"
-                parts.append("以下格式的默认打开方式未能更改：\(denied.joined(separator: "、"))\(reason)")
+            if !report.rolledBack.isEmpty {
+                parts.append("已将 \(report.rolledBack.joined(separator: "、")) 恢复为原有默认应用，未留下部分更改。")
             }
+            if !report.unresolved.isEmpty {
+                parts.append("以下格式已改为卷舒，但原默认应用未知或无法恢复：\(report.unresolved.joined(separator: "、"))。")
+            }
+            parts.append("可稍后点击按钮重试。")
             return parts.joined(separator: " ")
         }
     }

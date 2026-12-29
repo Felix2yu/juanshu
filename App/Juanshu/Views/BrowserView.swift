@@ -23,7 +23,6 @@ struct BrowserView: View {
     @State private var showChecksum = false
     @State private var showGrep = false
     @State private var showEntryDigests = false
-    @State private var showDiff = false
     @State private var showConvert = false
     @State private var browserIndex = BrowserIndex.empty
     @State private var expandedPaths: Set<String> = []
@@ -79,6 +78,40 @@ struct BrowserView: View {
     }
 
     var body: some View {
+        contentWithSheets
+            .overlay {
+                if isDropTargeted {
+                    RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(Color.accentColor, lineWidth: 2)
+                        .background(Color.accentColor.opacity(0.06))
+                        .allowsHitTesting(false)
+                }
+            }
+            .onDrop(of: [UTType.fileURL.identifier], isTargeted: $isDropTargeted, perform: handleDrop)
+    }
+
+    /// 将 sheet 链拆出 body，避免 SwiftUI 的类型推断在长修饰符链上超时。
+    private var contentWithSheets: some View {
+        content
+            .sheet(item: $extractionPlan) { plan in
+                ExtractionConfirmationView(plan: plan, selectedPaths: activeExtractionPaths)
+            }
+            .sheet(isPresented: $showChecksum) {
+                ChecksumView(result: model.checksumResult)
+            }
+            .sheet(isPresented: $showSlideshow) {
+                ArchiveSlideshowView(entries: imageEntries, restoreEntry: selectedEntry, model: model, previewStore: previewStore)
+            }
+            .sheet(isPresented: $showGrep) { GrepSheet() }
+            .sheet(isPresented: $showEntryDigests) { EntryDigestSheet(digests: model.entryDigests) }
+            .sheet(isPresented: $model.showDiffSheet) { DiffSheet(result: model.diffResult) }
+            .sheet(isPresented: Binding(get: { model.needsDiffPassword }, set: { if !$0 { model.cancelDiffPasswordPrompt() } })) {
+                DiffPasswordPromptView()
+            }
+            .sheet(isPresented: $showConvert) { ConvertSheet(sourceURL: snapshot.url) }
+    }
+
+    private var content: some View {
         VStack(spacing: 0) {
             toolbar
             Divider()
@@ -131,28 +164,6 @@ struct BrowserView: View {
                 model.clearPreview()
             }
         }
-        .sheet(item: $extractionPlan) { plan in
-            ExtractionConfirmationView(plan: plan, selectedPaths: activeExtractionPaths)
-        }
-        .sheet(isPresented: $showChecksum) {
-            ChecksumView(result: model.checksumResult)
-        }
-        .sheet(isPresented: $showSlideshow) {
-            ArchiveSlideshowView(entries: imageEntries, restoreEntry: selectedEntry, model: model, previewStore: previewStore)
-        }
-        .sheet(isPresented: $showGrep) { GrepSheet() }
-        .sheet(isPresented: $showEntryDigests) { EntryDigestSheet(digests: model.entryDigests) }
-        .sheet(isPresented: $showDiff) { DiffSheet(result: model.diffResult) }
-        .sheet(isPresented: $showConvert) { ConvertSheet(sourceURL: snapshot.url) }
-        .overlay {
-            if isDropTargeted {
-                RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(Color.accentColor, lineWidth: 2)
-                    .background(Color.accentColor.opacity(0.06))
-                    .allowsHitTesting(false)
-            }
-        }
-        .onDrop(of: [UTType.fileURL.identifier], isTargeted: $isDropTargeted, perform: handleDrop)
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
@@ -630,8 +641,7 @@ struct BrowserView: View {
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = ArchiveFormat.allCases.flatMap(\.pathExtensions).compactMap { UTType(filenameExtension: $0) }
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        model.enqueueDiff(with: url)
-        showDiff = true
+        model.prepareDiff(with: url)
     }
 
     private func presentExtractionPlan(paths: [String]? = nil) {

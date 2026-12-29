@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import QuickLookUI
 import PDFKit
@@ -21,16 +22,34 @@ public final class ArchivePreviewStore: ObservableObject {
     @Published public private(set) var isLoading = false
     @Published public private(set) var errorMessage: String?
 
+    private struct CachedPreview {
+        enum Kind {
+            case text(String)
+            case file(URL)
+        }
+
+        let directory: URL
+        let destination: URL
+        let size: UInt64
+        var lastUsed: Date
+        let kind: Kind
+    }
+
     private let engine: any ArchiveEngine
-    private var temporaryDirectory: URL?
-    private var temporarySizes: [URL: UInt64] = [:]
+    private var cache: [String: CachedPreview] = [:]
+    private var currentKey: String?
     private var maximumEntrySize: UInt64
-    private let maximumSessionSize: UInt64 = 256 * 1024 * 1024
+    private let maximumSessionSize: UInt64
     private var generation = UUID()
 
-    public init(engine: any ArchiveEngine, maximumEntrySize: UInt64 = 128 * 1024 * 1024) {
+    public init(
+        engine: any ArchiveEngine,
+        maximumEntrySize: UInt64 = 128 * 1024 * 1024,
+        maximumSessionSize: UInt64 = 256 * 1024 * 1024
+    ) {
         self.engine = engine
         self.maximumEntrySize = maximumEntrySize
+        self.maximumSessionSize = maximumSessionSize
     }
 
     public func updateMaximumEntrySize(_ size: UInt64) {
@@ -40,13 +59,49 @@ public final class ArchivePreviewStore: ObservableObject {
     public func prepare(entry: ArchiveEntry, archiveURL: URL, password: String?) async {
         generation = UUID()
         let currentGeneration = generation
-        cleanup()
-        guard !entry.isDirectory else { return }
+        guard !entry.isDirectory else {
+            currentKey = nil
+            previewURL = nil
+            textContent = nil
+            errorMessage = nil
+            isLoading = false
+            return
+        }
+        let key = Self.cacheKey(entry: entry, archiveURL: archiveURL, password: password)
+        if var cached = cache[key],
+           cached.size <= maximumEntrySize,
+           FileManager.default.fileExists(atPath: cached.destination.path) {
+            cached.lastUsed = Date()
+            cache[key] = cached
+            currentKey = key
+            isLoading = false
+            errorMessage = nil
+            switch cached.kind {
+            case .text(let text):
+                textContent = text
+                previewURL = nil
+                errorMessage = nil
+            case .file(let url):
+                previewURL = url
+                textContent = nil
+                errorMessage = Self.previewLimitError(at: url)
+            }
+            return
+        }
+        if let stale = cache.removeValue(forKey: key) {
+            try? FileManager.default.removeItem(at: stale.directory)
+        }
         guard entry.size <= maximumEntrySize else {
+            currentKey = nil
+            previewURL = nil
+            textContent = nil
             errorMessage = "文件超过 \(maximumEntrySize / 1024 / 1024) MiB 预览限制，请解压后打开"
             return
         }
 
+        currentKey = nil
+        previewURL = nil
+        textContent = nil
         isLoading = true
         errorMessage = nil
         defer {
@@ -55,8 +110,6 @@ public final class ArchivePreviewStore: ObservableObject {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("Juanshu", isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        temporaryDirectory = directory
-        temporarySizes[directory] = 0
         let destination = directory.appendingPathComponent(entry.name)
 
         do {
@@ -66,53 +119,101 @@ public final class ArchivePreviewStore: ObservableObject {
             try Task.checkCancellation()
             guard currentGeneration == generation else {
                 try? FileManager.default.removeItem(at: directory)
-                temporarySizes[directory] = nil
                 return
             }
             let actualSize = try Self.fileSize(at: destination)
-            temporarySizes[directory] = actualSize
             guard actualSize <= maximumEntrySize else {
                 try? FileManager.default.removeItem(at: directory)
-                temporarySizes[directory] = nil
                 errorMessage = "文件超过 \(maximumEntrySize / 1024 / 1024) MiB 预览限制，请解压后打开"
                 return
             }
-            guard temporarySizes.values.reduce(0, +) <= maximumSessionSize else {
+            guard actualSize <= maximumSessionSize else {
                 try? FileManager.default.removeItem(at: directory)
-                temporarySizes[directory] = nil
-                errorMessage = "本次会话的预览临时空间已达 256 MiB，请关闭归档后重试"
+                errorMessage = "本次会话的预览临时空间已达 \(maximumSessionSize / 1024 / 1024) MiB，请关闭归档后重试"
                 return
             }
-            if Self.textExtensions.contains(destination.pathExtension.lowercased()) {
+            // 像素洪泛/超大页面在解码前拦截，避免 NSImage / PDFKit 耗尽内存。
+            let ext = destination.pathExtension.lowercased()
+            if let message = Self.previewLimitError(at: destination) {
+                try? FileManager.default.removeItem(at: directory)
+                guard currentGeneration == generation else { return }
+                errorMessage = message
+                return
+            }
+            evictIfNeeded(forAdding: actualSize)
+            let kind: CachedPreview.Kind
+            if Self.textExtensions.contains(ext) {
                 let data = try Data(contentsOf: destination)
                 let limited = data.prefix(Int(Self.maximumTextSize))
-                textContent = Self.decodeText(limited) + (data.count > limited.count ? "\n\n… 已截断预览 …" : "")
+                let text = Self.decodeText(limited) + (data.count > limited.count ? "\n\n… 已截断预览 …" : "")
+                kind = .text(text)
+                textContent = text
+                previewURL = nil
             } else {
+                kind = .file(destination)
                 previewURL = destination
+                textContent = nil
             }
+            cache[key] = CachedPreview(
+                directory: directory,
+                destination: destination,
+                size: actualSize,
+                lastUsed: Date(),
+                kind: kind
+            )
+            currentKey = key
         } catch is CancellationError {
             try? FileManager.default.removeItem(at: directory)
-            temporarySizes[directory] = nil
             guard currentGeneration == generation else { return }
-            cleanup()
+            errorMessage = nil
         } catch {
             try? FileManager.default.removeItem(at: directory)
-            temporarySizes[directory] = nil
             guard currentGeneration == generation else { return }
             errorMessage = error.localizedDescription
-            cleanup()
+        }
+    }
+
+    private func evictIfNeeded(forAdding newSize: UInt64) {
+        var total = cache.values.reduce(UInt64(0)) { $0 + $1.size }
+        guard total + newSize > maximumSessionSize else { return }
+        let ordered = cache.sorted { $0.value.lastUsed < $1.value.lastUsed }
+        for (key, cached) in ordered {
+            guard total + newSize > maximumSessionSize else { break }
+            try? FileManager.default.removeItem(at: cached.directory)
+            cache[key] = nil
+            total -= min(total, cached.size)
         }
     }
 
     public func cleanup() {
-        for directory in temporarySizes.keys {
-            try? FileManager.default.removeItem(at: directory)
+        for cached in cache.values {
+            try? FileManager.default.removeItem(at: cached.directory)
         }
-        temporarySizes.removeAll()
-        temporaryDirectory = nil
+        cache.removeAll()
+        currentKey = nil
         previewURL = nil
         textContent = nil
         isLoading = false
+    }
+
+    /// 文本与普通文件跳过解码前检查；PDF 走页数/页面尺寸检查，其余走 ImageIO 维度检查。
+    private static func previewLimitError(at url: URL) -> String? {
+        let ext = url.pathExtension.lowercased()
+        if textExtensions.contains(ext) { return nil }
+        if ext == "pdf" { return PreviewPixelLimit.validatePDF(at: url) }
+        return PreviewPixelLimit.validateImage(at: url)
+    }
+
+    private static func cacheKey(entry: ArchiveEntry, archiveURL: URL, password: String?) -> String {
+        let passwordFingerprint: String
+        if let password, !password.isEmpty {
+            // 仅保存 SHA-256 摘要用于区分不同密码，不把明文放进缓存键。
+            let digest = SHA256.hash(data: Data(password.utf8))
+            passwordFingerprint = digest.map { String(format: "%02x", $0) }.joined()
+        } else {
+            passwordFingerprint = "none"
+        }
+        return "\(archiveURL.standardizedFileURL.path)|\(entry.id)|\(passwordFingerprint)"
     }
 
     private static func fileSize(at url: URL) throws -> UInt64 {

@@ -72,6 +72,24 @@ final class FinderSync: FIFinderSync {
         smartExtractItem.isEnabled = openableArchives.count == 1
         menu.addItem(smartExtractItem)
 
+        let extractToItem = NSMenuItem(
+            title: "解压到…",
+            action: #selector(extractTo(_:)),
+            keyEquivalent: ""
+        )
+        extractToItem.target = self
+        extractToItem.isEnabled = openableArchives.count == 1
+        menu.addItem(extractToItem)
+
+        let extractDesktopItem = NSMenuItem(
+            title: "解压到桌面",
+            action: #selector(extractToDesktop(_:)),
+            keyEquivalent: ""
+        )
+        extractDesktopItem.target = self
+        extractDesktopItem.isEnabled = openableArchives.count == 1
+        menu.addItem(extractDesktopItem)
+
         menu.addItem(NSMenuItem.separator())
 
         let zipItem = NSMenuItem(
@@ -82,6 +100,15 @@ final class FinderSync: FIFinderSync {
         zipItem.target = self
         zipItem.isEnabled = !inputs.isEmpty
         menu.addItem(zipItem)
+
+        let zipSeparateItem = NSMenuItem(
+            title: "分别压缩为 ZIP…",
+            action: #selector(createZipSeparately(_:)),
+            keyEquivalent: ""
+        )
+        zipSeparateItem.target = self
+        zipSeparateItem.isEnabled = !inputs.isEmpty
+        menu.addItem(zipSeparateItem)
 
         let createItem = NSMenuItem(
             title: "用卷舒创建归档…",
@@ -107,10 +134,29 @@ final class FinderSync: FIFinderSync {
     }
 
     @objc
+    private func extractTo(_ sender: Any?) {
+        guard let archive = currentInputURLs().first(where: Self.isSupportedArchive) else { return }
+        launch(action: "extract-to", urls: [archive])
+    }
+
+    @objc
+    private func extractToDesktop(_ sender: Any?) {
+        guard let archive = currentInputURLs().first(where: Self.isSupportedArchive) else { return }
+        launch(action: "extract-desktop", urls: [archive])
+    }
+
+    @objc
     private func createZip(_ sender: Any?) {
         let inputs = currentInputURLs()
         guard !inputs.isEmpty else { return }
         launch(action: "zip", urls: inputs)
+    }
+
+    @objc
+    private func createZipSeparately(_ sender: Any?) {
+        let inputs = currentInputURLs()
+        guard !inputs.isEmpty else { return }
+        launch(action: "zip-separate", urls: inputs)
     }
 
     @objc

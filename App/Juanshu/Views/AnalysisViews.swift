@@ -155,6 +155,91 @@ struct EntryDigestSheet: View {
     }
 }
 
+struct DiffPasswordPromptView: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var password = ""
+    @FocusState private var isFocused: Bool
+
+    private var sessionCandidates: [SecurePassword] {
+        guard let url = model.pendingDiffURL else { return [] }
+        return model.passwordStore.candidates(for: url)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Image(systemName: "lock.shield")
+                .font(.system(size: 36))
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(L("右侧归档需要密码"))
+                    .font(.title2.bold())
+                Text(model.pendingDiffURL?.lastPathComponent ?? "")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            HStack(spacing: 10) {
+                Menu {
+                    ForEach(Array(sessionCandidates.enumerated()), id: \.offset) { index, candidate in
+                        Button("\(L("会话密码")) \(index + 1)") {
+                            password = candidate.reveal()
+                            isFocused = true
+                        }
+                    }
+                } label: {
+                    Label(L("从会话密码中选择"), systemImage: "key")
+                }
+                .disabled(sessionCandidates.isEmpty)
+                Text(sessionCandidates.isEmpty
+                     ? L("本次会话没有记住的密码")
+                     : L("点选可回填，仍可编辑"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            SecureField(L("密码"), text: $password)
+                .textFieldStyle(.roundedBorder)
+                .focused($isFocused)
+                .onSubmit { submit() }
+            if let error = model.diffPasswordError {
+                Text(error)
+                    .font(.callout)
+                    .foregroundStyle(.red)
+            }
+            Text(L("密码仅保留在本次会话内，不会写入磁盘或日志。"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button(L("取消")) {
+                    clearField()
+                    model.cancelDiffPasswordPrompt()
+                }
+                Button(L("比较")) { submit() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(password.isEmpty)
+            }
+        }
+        .padding(24)
+        .frame(width: 420)
+        .onAppear { isFocused = true }
+        .onDisappear { clearField() }
+    }
+
+    private func submit() {
+        guard !password.isEmpty else { return }
+        let entered = password
+        clearField()
+        model.retryDiffPassword(entered)
+    }
+
+    private func clearField() {
+        withExtendedLifetime(SecurePassword(password)) { secret in
+            secret.zeroize()
+        }
+        password = ""
+    }
+}
+
 struct DiffSheet: View {
     let result: ArchiveDiffResult?
     @Environment(\.dismiss) private var dismiss

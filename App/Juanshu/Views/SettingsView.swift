@@ -31,7 +31,8 @@ struct SettingsView: View {
                 .font(.title2.bold())
 
             Form {
-                LabeledContent(L("外观")) {
+                Section(L("通用")) {
+                    LabeledContent(L("外观")) {
                     Menu {
                         Picker(L("外观"), selection: $settings.appearance) {
                             ForEach(AppSettings.Appearance.allCases) { appearance in
@@ -66,7 +67,9 @@ struct SettingsView: View {
                     .menuStyle(.borderlessButton)
                     .fixedSize()
                 }
+                }
 
+                Section(L("新建归档")) {
                 LabeledContent(L("默认归档格式")) {
                     Menu {
                         Picker(L("默认归档格式"), selection: $settings.defaultFormat) {
@@ -117,7 +120,9 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                }
 
+                Section(L("解压与输出")) {
                 LabeledContent(L("默认输出位置")) {
                     Menu {
                         Picker(L("默认输出位置"), selection: $settings.defaultDestination) {
@@ -166,7 +171,9 @@ struct SettingsView: View {
                     .menuStyle(.borderlessButton)
                     .fixedSize()
                 }
+                }
 
+                Section(L("预览")) {
                 LabeledContent(L("单文件预览上限")) {
                     Menu {
                         Picker(L("单文件预览上限"), selection: $settings.maximumPreviewSize) {
@@ -185,8 +192,12 @@ struct SettingsView: View {
                     .fixedSize()
                 }
 
-                Toggle(L("解压完成后在 Finder 中显示"), isOn: $settings.revealAfterExtraction)
-                Toggle(L("任务完成或失败时发送桌面通知"), isOn: $settings.desktopNotifications)
+                }
+
+                Section(L("完成与通知")) {
+                    Toggle(L("解压完成后在 Finder 中显示"), isOn: $settings.revealAfterExtraction)
+                    Toggle(L("任务完成或失败时发送桌面通知"), isOn: $settings.desktopNotifications)
+                }
 
                 Section(L("会话密码")) {
                     VStack(alignment: .leading, spacing: 8) {
@@ -278,7 +289,16 @@ struct SettingsView: View {
             do {
                 try await handlerService.setAsDefault()
                 associationFailed = false
-                associationMessage = L("已将全部支持的归档格式设为默认用卷舒打开。")
+                let report = handlerService.lastReport
+                let changed = report?.changed.count ?? 0
+                let already = report?.alreadyApplied.count ?? 0
+                if changed == 0 && already > 0 {
+                    associationMessage = L("全部支持的归档格式此前已关联为卷舒打开。")
+                } else if already > 0 {
+                    associationMessage = String(format: L("已将 %d 种格式设为默认用卷舒打开，另有 %d 种此前已关联。"), changed, already)
+                } else {
+                    associationMessage = L("已将全部支持的归档格式设为默认用卷舒打开。")
+                }
             } catch {
                 associationFailed = true
                 associationMessage = error.localizedDescription

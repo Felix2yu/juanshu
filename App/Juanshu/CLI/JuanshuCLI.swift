@@ -16,7 +16,8 @@ public enum JuanshuCLI {
             case .create:
                 "create <输入...> [--format zip|tar|7z] [--level 0...9] [--preset <ID>]\n"
                 + "       [--exclude <规则>]... [--password <密码>] [--solid|--no-solid]\n"
-                + "       [--split <大小>] [--output <路径>] [--no-privacy-filter]"
+                + "       [--split <大小>] [--output <路径>] [--no-privacy-filter]\n"
+                + "       [--separate] [--on-conflict rename|skip|fail]"
             case .extract:
                 "extract <归档> [--output <目录>] [--password <密码>] [--include <条目路径>]...\n"
                 + "       [--flatten] [--skip-empty] [--windows-safe|--no-windows-safe]\n"
@@ -204,6 +205,7 @@ public enum JuanshuCLI {
           juanshu list backup.7z
           juanshu create ~/Documents --format 7z --preset 7z-recommended --output ~/Archive.7z
           juanshu create a.txt b.txt --format zip --exclude '.tmp' --exclude 'path:private'
+          juanshu create a.txt b.txt --separate --output ~/Archives
           juanshu extract backup.7z --output ~/Unpacked --windows-safe
           juanshu test backup.7z
           juanshu hash backup.zip --sha256 --crc32
@@ -238,6 +240,8 @@ public enum JuanshuCLI {
              --split <大小>        分卷大小，例如 4G、512M、1073741824
              --output <路径>       输出路径；默认根据第一个输入自动命名
              --no-privacy-filter  关闭默认隐私元数据过滤
+             --separate            每个输入分别生成独立归档；--output 此时作为目标目录
+             --on-conflict <策略>  --separate 时遇到同名归档：rename（默认，自动编号）、skip、fail
             """
         case .extract:
             text += """
@@ -304,8 +308,8 @@ public enum JuanshuCLI {
             allowedValues = ["password", "as"]
             allowedFlags = ["help"]
         case .create:
-            allowedValues = ["format", "level", "preset", "exclude", "password", "split", "output"]
-            allowedFlags = ["help", "solid", "no-solid", "no-privacy-filter"]
+            allowedValues = ["format", "level", "preset", "exclude", "password", "split", "output", "on-conflict"]
+            allowedFlags = ["help", "solid", "no-solid", "no-privacy-filter", "separate"]
         case .extract:
             allowedValues = ["output", "password", "include", "encoding"]
             allowedFlags = ["help", "flatten", "skip-empty", "windows-safe", "no-windows-safe", "keep-broken"]
@@ -509,12 +513,6 @@ public enum JuanshuCLI {
         guard !(parsed.flag("solid") && parsed.flag("no-solid")) else {
             throw UsageError("--solid 与 --no-solid 不能同时使用")
         }
-        let outputURL = try parsed.value("output").map { try JuanshuAutomationSupport.fileURL($0, label: "输出路径") }
-            ?? JuanshuAutomationSupport.defaultOutputURL(
-                inputs: inputs,
-                format: format,
-                extensionOverride: JuanshuAutomationSupport.creationExtension(for: formatName, format: format)
-            )
         let options = try JuanshuAutomationSupport.creationOptions(
             format: format,
             level: level,
@@ -525,6 +523,22 @@ public enum JuanshuCLI {
             split: parsed.value("split"),
             privacyFiltering: !parsed.flag("no-privacy-filter")
         )
+        if parsed.flag("separate") {
+            try await createSeparately(
+                parsed,
+                inputs: inputs,
+                format: format,
+                formatName: formatName,
+                options: options
+            )
+            return
+        }
+        let outputURL = try parsed.value("output").map { try JuanshuAutomationSupport.fileURL($0, label: "输出路径") }
+            ?? JuanshuAutomationSupport.defaultOutputURL(
+                inputs: inputs,
+                format: format,
+                extensionOverride: JuanshuAutomationSupport.creationExtension(for: formatName, format: format)
+            )
         let result = try await JuanshuAutomationSupport.create(format: format, inputs: inputs, output: outputURL, options: options)
         if parsed.wantsJSON {
             writeJSON([
@@ -538,6 +552,92 @@ public enum JuanshuCLI {
             ])
         } else {
             write(JuanshuAutomationSupport.creationSummary(result), to: .standardOutput)
+        }
+    }
+
+    private static func createSeparately(
+        _ parsed: ParsedArguments,
+        inputs: [URL],
+        format: ArchiveFormat,
+        formatName: String,
+        options: ArchiveCreationOptions
+    ) async throws {
+        let conflictPolicy = try parsed.value("on-conflict") ?? "rename"
+        guard ["rename", "skip", "fail"].contains(conflictPolicy) else {
+            throw UsageError("--on-conflict 只能是 rename、skip 或 fail")
+        }
+        let destination: URL?
+        if let raw = try parsed.value("output") {
+            let url = try JuanshuAutomationSupport.fileURL(raw, label: "输出目录")
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) {
+                guard isDirectory.boolValue else {
+                    throw UsageError("--separate 时 --output 必须是目录")
+                }
+            } else {
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            }
+            destination = url
+        } else {
+            destination = nil
+        }
+
+        let extensionName = JuanshuAutomationSupport.creationExtension(for: formatName, format: format)
+        var created: [URL] = []
+        var skipped: [String] = []
+        var failures: [[String: String]] = []
+        for input in inputs {
+            let directory = destination ?? input.deletingLastPathComponent()
+            let isDir = (try? input.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            let base = isDir ? input.lastPathComponent : input.deletingPathExtension().lastPathComponent
+            let candidate = directory.appendingPathComponent(base).appendingPathExtension(extensionName)
+            var output = candidate
+            if FileManager.default.fileExists(atPath: candidate.path) {
+                switch conflictPolicy {
+                case "skip":
+                    skipped.append(input.path)
+                    continue
+                case "rename":
+                    output = ExtractionPlanner.uniqueURL(for: candidate)
+                default:
+                    failures.append(["input": input.path, "error": "输出已存在：\(candidate.path)"])
+                    continue
+                }
+            }
+            do {
+                let result = try await JuanshuAutomationSupport.create(
+                    format: format,
+                    inputs: [input],
+                    output: output,
+                    options: options
+                )
+                created.append(contentsOf: result.outputURLs)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                failures.append(["input": input.path, "error": error.localizedDescription])
+            }
+        }
+
+        if parsed.wantsJSON {
+            writeJSON([
+                "command": "create-separate",
+                "format": format.rawValue,
+                "outputs": created.map(\.path),
+                "skipped": skipped,
+                "failures": failures
+            ])
+        } else {
+            var lines = ["已创建 \(created.count) 个归档文件"]
+            for path in created { lines.append("已创建：\(path)") }
+            for path in skipped { lines.append("跳过（已存在）：\(path)") }
+            for failure in failures {
+                lines.append("失败：\(failure["input"] ?? "")：\(failure["error"] ?? "")")
+            }
+            write(lines.joined(separator: "\n"), to: .standardOutput)
+        }
+        if !failures.isEmpty {
+            throw ArchiveError.unsupportedOperation("部分项目未能压缩（共 \(failures.count) 项）")
         }
     }
 
@@ -1021,7 +1121,9 @@ extension JuanshuCLI {
                                                    "exclude": ["type": "array", "items": ["type": "string"]],
                                                    "password": password, "solid": ["type": "boolean"],
                                                    "split": ["type": "string"], "output": ["type": "string"],
-                                                   "no_privacy_filter": ["type": "boolean"]]]
+                                                   "no_privacy_filter": ["type": "boolean"],
+                                                   "separate": ["type": "boolean", "description": "每个输入分别生成独立归档"],
+                                                   "on_conflict": ["type": "string", "description": "rename/skip/fail"]]]
                 ],
                 [
                     "name": "juanshu_convert",
@@ -1246,6 +1348,8 @@ extension JuanshuCLI {
                 args.append(solid ? "--solid" : "--no-solid")
             }
             try mcpAppendFlag(&args, flag: "no-privacy-filter", value: arguments["no_privacy_filter"], key: "no_privacy_filter")
+            try mcpAppendFlag(&args, flag: "separate", value: arguments["separate"], key: "separate")
+            try mcpAppend(&args, option: "on-conflict", value: mcpString(arguments["on_conflict"], key: "on_conflict"))
             for rule in try mcpStrings(arguments["exclude"], key: "exclude") {
                 args.append("--exclude")
                 args.append(rule)

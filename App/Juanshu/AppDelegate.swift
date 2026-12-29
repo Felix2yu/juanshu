@@ -174,32 +174,44 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
                 pendingCreationURLs = fileURLs
             }
         case "smart-extract":
-            runSmartExtract(fileURLs[0])
+            runSmartExtract(fileURLs[0], destination: fileURLs[0].deletingLastPathComponent())
+        case "extract-to":
+            guard let destination = FileDialogs.chooseDestinationDirectory() else { return }
+            interactiveModel().smartExtract(archiveURL: fileURLs[0], destination: destination)
+        case "extract-desktop":
+            let model = interactiveModel()
+            guard let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first else {
+                model.errorMessage = L("找不到桌面文件夹")
+                return
+            }
+            model.smartExtract(archiveURL: fileURLs[0], destination: desktop)
         case "zip":
             runQuickZip(fileURLs)
+        case "zip-separate":
+            runSeparateZip(fileURLs)
         default:
             openFileURL(fileURLs[0])
         }
     }
 
-    private func runSmartExtract(_ archiveURL: URL) {
-        Task { @MainActor in
-            do {
-                let result = try await JuanshuAutomationSupport.extract(
-                    archiveURL: archiveURL,
-                    password: nil,
-                    destinationDirectory: archiveURL.deletingLastPathComponent(),
-                    options: .default
-                )
-                keyModel?.lastSuccessMessage = L("已智能解压到") + " \(result.finalURL.lastPathComponent)"
-                keyModel?.reveal(result.finalURL)
-            } catch {
-                keyModel?.errorMessage = error.localizedDescription
-            }
+    /// 没有窗口时先开一个可交互窗口，保证密码输入与错误提示始终可见。
+    private func interactiveModel() -> AppModel {
+        let model = keyModel ?? openNewWindow()
+        NSApp.activate(ignoringOtherApps: true)
+        if let window = windows.first(where: { $0.value === model })?.key {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
         }
+        return model
+    }
+
+    private func runSmartExtract(_ archiveURL: URL, destination: URL) {
+        let model = interactiveModel()
+        model.smartExtract(archiveURL: archiveURL, destination: destination)
     }
 
     private func runQuickZip(_ inputs: [URL]) {
+        let model = interactiveModel()
         Task { @MainActor in
             do {
                 let preferred = JuanshuAutomationSupport.defaultOutputURL(inputs: inputs, format: .zip)
@@ -210,12 +222,21 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
                     output: output,
                     options: ArchiveCreationOptions(compressionLevel: 6, testAfterCreation: true)
                 )
-                keyModel?.lastSuccessMessage = L("已压缩为") + " \(output.lastPathComponent)"
-                keyModel?.reveal(output)
+                model.lastSuccessMessage = L("已压缩为") + " \(output.lastPathComponent)"
+                model.reveal(output)
             } catch {
-                keyModel?.errorMessage = error.localizedDescription
+                model.errorMessage = error.localizedDescription
             }
         }
+    }
+
+    private func runSeparateZip(_ inputs: [URL]) {
+        let model = interactiveModel()
+        model.enqueueSeparateCreation(
+            format: .zip,
+            inputURLs: inputs,
+            collisionPolicy: .autoRename
+        )
     }
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

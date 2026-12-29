@@ -147,10 +147,10 @@ public actor StreamFilterEngine: ArchiveEngine {
         options: ArchiveExtractionOptions,
         onProgress: ArchiveProgressHandler?
     ) async throws {
-        let normalized = try paths.map { try ArchivePathValidator.normalizedArchivePath($0) }
+        // 与 SevenZipEngine 一致：路径为归档条目的 enginePath，需原样匹配流式 TAR 条目。
         try await performExtraction(
             from: archiveURL, password: password, to: destinationURL,
-            paths: normalized, options: options, onProgress: onProgress
+            paths: paths, options: options, onProgress: onProgress
         )
     }
 

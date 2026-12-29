@@ -58,6 +58,7 @@ public struct ArchiveOperationDescriptor: Identifiable, Sendable {
     public var title: String
     public var status: Status
     public var progress: Double
+    public var secondaryProgress: Double?
     public var estimatedSecondsRemaining: TimeInterval?
     public var detail: String?
 
@@ -67,6 +68,45 @@ public struct ArchiveOperationDescriptor: Identifiable, Sendable {
         self.title = title
         self.status = .waiting
         self.progress = 0
+    }
+}
+
+public enum SeparateCreationCollisionPolicy: String, CaseIterable, Identifiable, Sendable {
+    case autoRename
+    case skip
+    case ask
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .autoRename: "自动编号"
+        case .skip: "跳过"
+        case .ask: "询问"
+        }
+    }
+}
+
+public struct SeparateCreationFailure: Identifiable, Sendable {
+    public let id = UUID()
+    public let inputURL: URL
+    public let message: String
+
+    public init(inputURL: URL, message: String) {
+        self.inputURL = inputURL
+        self.message = message
+    }
+}
+
+public struct SeparateCreationResult: Sendable {
+    public let createdURLs: [URL]
+    public let skippedInputs: [URL]
+    public let failures: [SeparateCreationFailure]
+
+    public init(createdURLs: [URL], skippedInputs: [URL], failures: [SeparateCreationFailure]) {
+        self.createdURLs = createdURLs
+        self.skippedInputs = skippedInputs
+        self.failures = failures
     }
 }
 
@@ -99,6 +139,11 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var grepResult: ArchiveGrepResult?
     @Published public private(set) var entryDigests: [ArchiveEntryDigest]?
     @Published public private(set) var diffResult: ArchiveDiffResult?
+    @Published public var showDiffSheet = false
+    @Published public private(set) var pendingDiffURL: URL?
+    @Published public private(set) var needsDiffPassword = false
+    @Published public private(set) var diffPasswordError: String?
+    @Published public private(set) var separateCreationResult: SeparateCreationResult?
     @Published public var showNewArchive = false
     @Published public var newArchiveInputURLs: [URL] = []
     @Published public var showSettings = false
@@ -116,6 +161,7 @@ public final class AppModel: ObservableObject {
     private var openEntryGeneration = UUID()
     private var openedEntryURLs: [String: URL] = [:]
     private var openedDirectories: Set<URL> = []
+    private var pendingSmartExtract: PendingSmartExtract?
     @Published public private(set) var isOpeningEntry = false
     private var openGeneration = UUID()
     private let recentKey = "JuanshuRecentArchives"
@@ -128,7 +174,16 @@ public final class AppModel: ObservableObject {
         self.previewStore = ArchivePreviewStore(engine: engine)
         self.settings = settings
         self.showFinderGuide = !UserDefaults.standard.bool(forKey: finderGuideKey)
+        Self.cleanupStaleOpenedFiles()
         loadRecent()
+    }
+
+    /// 启动时清理上次崩溃或取消遗留的临时打开副本（保留最近 7 天内仍在使用的目录）。
+    private static func cleanupStaleOpenedFiles() {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Juanshu", isDirectory: true)
+            .appendingPathComponent("Opened", isDirectory: true)
+        _ = ArchiveTemporaryCleanup.cleanupStaleDirectories(in: root)
     }
 
     public var isExtracting: Bool {
@@ -197,6 +252,11 @@ public final class AppModel: ObservableObject {
         previewStore.cleanup()
         nestedArchives = []
         rootArchiveURL = nil
+        pendingSmartExtract = nil
+        pendingDiffURL = nil
+        needsDiffPassword = false
+        diffPasswordError = nil
+        showDiffSheet = false
         cleanupOpenedFiles()
     }
 
@@ -255,6 +315,22 @@ public final class AppModel: ObservableObject {
     }
 
     public func retryWithPassword(_ password: String) {
+        if let request = pendingSmartExtract {
+            passwordError = nil
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    try await self.runSmartExtract(request, password: password)
+                } catch is CancellationError {
+                    return
+                } catch let error as ArchiveError where error == .incorrectPassword || error == .passwordRequired {
+                    self.passwordError = L("密码不正确，请重试。")
+                } catch {
+                    self.failSmartExtract(error, request: request)
+                }
+            }
+            return
+        }
         guard let url = pendingArchiveURL else { return }
         openTask?.cancel()
         openGeneration = UUID()
@@ -267,6 +343,7 @@ public final class AppModel: ObservableObject {
     public func cancelPasswordPrompt() {
         openTask?.cancel()
         openGeneration = UUID()
+        pendingSmartExtract = nil
         needsPassword = false
         passwordError = nil
         pendingArchiveURL = nil
@@ -358,6 +435,160 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    /// 批量单独压缩：每个输入分别生成一个独立归档；单项失败继续处理其余项目，取消时保留已完成结果。
+    @discardableResult
+    public func enqueueSeparateCreation(
+        format: ArchiveFormat = .zip,
+        inputURLs: [URL],
+        destinationDirectory: URL? = nil,
+        collisionPolicy: SeparateCreationCollisionPolicy = .autoRename,
+        options: ArchiveCreationOptions? = nil
+    ) -> UUID {
+        guard !inputURLs.isEmpty else { return UUID() }
+        let effectiveOptions = options ?? ArchiveCreationOptions(
+            compressionLevel: settings.compressionLevel,
+            testAfterCreation: true
+        )
+        let total = inputURLs.count
+        let operationID = UUID()
+        separateCreationResult = nil
+        errorMessage = nil
+        let title = "\(L("分别压缩")) \(total) \(L("项"))"
+        return enqueueOperation(kind: .create, title: title, operationID: operationID) { [weak self] progress in
+            guard let self else { throw CancellationError() }
+            var created: [URL] = []
+            var skipped: [URL] = []
+            var failures: [SeparateCreationFailure] = []
+            for (index, input) in inputURLs.enumerated() {
+                if Task.isCancelled {
+                    self.recordSeparateCreation(created: created, skipped: skipped, failures: failures)
+                    throw CancellationError()
+                }
+                let itemTitle = input.lastPathComponent
+                self.updateOperation(operationID) { operation in
+                    operation.detail = "\(index + 1)/\(total) · \(itemTitle)"
+                    operation.secondaryProgress = 0
+                }
+                do {
+                    let output = try self.resolveSeparateOutput(
+                        input: input,
+                        format: format,
+                        destinationDirectory: destinationDirectory,
+                        collisionPolicy: collisionPolicy
+                    )
+                    guard let output else {
+                        skipped.append(input)
+                        progress(ArchiveProgress(fractionCompleted: Double(index + 1) / Double(total)))
+                        self.updateOperation(operationID) {
+                            $0.detail = "\(index + 1)/\(total) · \(itemTitle) · \(L("跳过"))"
+                            $0.secondaryProgress = 1
+                        }
+                        continue
+                    }
+                    let itemProgress: ArchiveProgressHandler = { [weak self] itemProgress in
+                        Task { @MainActor in
+                            self?.updateOperation(operationID) {
+                                $0.secondaryProgress = itemProgress.fractionCompleted
+                            }
+                        }
+                    }
+                    let result = try await self.engine.createArchive(
+                        format: format,
+                        inputURLs: [input],
+                        outputURL: output,
+                        options: effectiveOptions,
+                        onProgress: itemProgress
+                    )
+                    created.append(contentsOf: result.outputURLs)
+                } catch is CancellationError {
+                    self.recordSeparateCreation(created: created, skipped: skipped, failures: failures)
+                    throw CancellationError()
+                } catch let error as ArchiveError where error == .cancelled {
+                    self.recordSeparateCreation(created: created, skipped: skipped, failures: failures)
+                    throw CancellationError()
+                } catch {
+                    failures.append(SeparateCreationFailure(inputURL: input, message: error.localizedDescription))
+                }
+                progress(ArchiveProgress(fractionCompleted: Double(index + 1) / Double(total)))
+                self.updateOperation(operationID) { operation in
+                    operation.detail = "\(index + 1)/\(total) · \(itemTitle)"
+                    operation.secondaryProgress = 1
+                }
+            }
+            self.recordSeparateCreation(created: created, skipped: skipped, failures: failures)
+            if !failures.isEmpty {
+                let details = failures.map { "\($0.inputURL.lastPathComponent)：\($0.message)" }.joined(separator: "\n")
+                throw ArchiveError.unsupportedOperation(L("部分项目未能压缩：") + "\n" + details)
+            }
+        }
+    }
+
+    /// 保存分别压缩的阶段性结果，并立即提示已完成项（包括取消时保留的结果）。
+    private func recordSeparateCreation(
+        created: [URL],
+        skipped: [URL],
+        failures: [SeparateCreationFailure]
+    ) {
+        separateCreationResult = SeparateCreationResult(
+            createdURLs: created, skippedInputs: skipped, failures: failures
+        )
+        guard !created.isEmpty || !skipped.isEmpty else { return }
+        var summary = "\(L("已创建")) \(created.count) \(L("个归档"))"
+        if !skipped.isEmpty { summary += "，" + "\(L("跳过")) \(skipped.count) \(L("项"))" }
+        lastSuccessMessage = summary
+    }
+
+    private func resolveSeparateOutput(
+        input: URL,
+        format: ArchiveFormat,
+        destinationDirectory: URL?,
+        collisionPolicy: SeparateCreationCollisionPolicy
+    ) throws -> URL? {
+        let directory = destinationDirectory ?? input.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let isDirectory = (try? input.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+        let base = isDirectory
+            ? input.lastPathComponent
+            : input.deletingPathExtension().lastPathComponent
+        let candidate = directory.appendingPathComponent(base).appendingPathExtension(format.fileExtension)
+        guard FileManager.default.fileExists(atPath: candidate.path) else { return candidate }
+        switch collisionPolicy {
+        case .autoRename:
+            return ExtractionPlanner.uniqueURL(for: candidate)
+        case .skip:
+            return nil
+        case .ask:
+            switch askCollisionResolution(for: candidate) {
+            case .replace:
+                try FileManager.default.trashItem(at: candidate, resultingItemURL: nil)
+                return candidate
+            case .skip:
+                return nil
+            case .cancelAll:
+                throw CancellationError()
+            }
+        }
+    }
+
+    private enum CollisionDecision {
+        case replace, skip, cancelAll
+    }
+
+    private func askCollisionResolution(for url: URL) -> CollisionDecision {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L("归档已存在")
+        alert.informativeText = String(format: L("“%@”已存在。要替换、跳过，还是取消剩余项目？"), url.lastPathComponent)
+        alert.addButton(withTitle: L("替换"))
+        alert.addButton(withTitle: L("跳过"))
+        alert.addButton(withTitle: L("取消剩余"))
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return .replace
+        case .alertSecondButtonReturn: return .skip
+        default: return .cancelAll
+        }
+    }
+
     @discardableResult
     public func enqueueTest(at url: URL, password: String? = nil) -> UUID {
         enqueueOperation(kind: .test, title: url.lastPathComponent) { [weak self] progress in
@@ -420,7 +651,7 @@ public final class AppModel: ObservableObject {
     }
 
     @discardableResult
-    public func enqueueDiff(with otherURL: URL) -> UUID {
+    public func enqueueDiff(with otherURL: URL, rightPassword: String? = nil) -> UUID {
         guard let snapshot else { return UUID() }
         let left = snapshot.url
         let leftPassword = snapshot.isEncrypted ? sessionPassword?.reveal() : nil
@@ -429,9 +660,130 @@ public final class AppModel: ObservableObject {
             guard let self else { throw CancellationError() }
             self.diffResult = try await self.engine.diffArchives(
                 left: left, right: otherURL, leftPassword: leftPassword,
-                rightPassword: nil, verifyContent: true, onProgress: progress
+                rightPassword: rightPassword, verifyContent: true, onProgress: progress
             )
         }
+    }
+
+    /// 比较前先探测右侧归档是否需要密码：优先尝试会话密码库，失败则弹出右侧密码输入框。
+    public func prepareDiff(with otherURL: URL) {
+        guard snapshot != nil else { return }
+        diffResult = nil
+        diffPasswordError = nil
+        let candidates = passwordStore.candidates(for: otherURL)
+        Task { [weak self] in
+            await self?.resolveDiff(otherURL: otherURL, candidates: candidates)
+        }
+    }
+
+    private func resolveDiff(otherURL: URL, candidates: [SecurePassword]) async {
+        guard snapshot != nil else { return }
+        for candidate in candidates {
+            do {
+                let plaintext = candidate.reveal()
+                if try await verifyDiffPassword(plaintext, for: otherURL) {
+                    finishDiffPassword(otherURL: otherURL, password: plaintext)
+                    return
+                }
+            } catch is CancellationError {
+                return
+            } catch let error as ArchiveError where error == .incorrectPassword || error == .passwordRequired {
+                continue
+            } catch {
+                errorMessage = error.localizedDescription
+                return
+            }
+        }
+        do {
+            if try await verifyDiffPassword(nil, for: otherURL) {
+                finishDiffPassword(otherURL: otherURL, password: nil)
+            } else {
+                pendingDiffURL = otherURL
+                needsDiffPassword = true
+            }
+        } catch is CancellationError {
+            return
+        } catch let error as ArchiveError where error == .passwordRequired || error == .incorrectPassword {
+            pendingDiffURL = otherURL
+            needsDiffPassword = true
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// 列表阶段不会校验 AES-ZIP 的数据密码，因此对加密条目选取最小文件做一次探针解压。
+    private func verifyDiffPassword(_ password: String?, for url: URL) async throws -> Bool {
+        let entries = try await engine.listArchive(at: url, password: password)
+        let encryptedFiles = entries.filter { $0.isEncrypted && !$0.isDirectory && !$0.isSymbolicLink }
+        guard !encryptedFiles.isEmpty else { return true }
+        guard let password, !password.isEmpty, let probe = encryptedFiles.min(by: { $0.size < $1.size }) else {
+            return false
+        }
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Juanshu", isDirectory: true)
+            .appendingPathComponent("DiffProbe", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let destination = directory.appendingPathComponent("probe")
+        do {
+            try await engine.extractEntry(
+                probe,
+                from: url,
+                password: password,
+                to: destination,
+                maximumSize: max(probe.size, 1)
+            )
+            return true
+        } catch let error as ArchiveError where error == .incorrectPassword || error == .passwordRequired {
+            return false
+        }
+    }
+
+    private func finishDiffPassword(otherURL: URL, password: String?) {
+        let wasPrompting = needsDiffPassword
+        pendingDiffURL = nil
+        needsDiffPassword = false
+        diffPasswordError = nil
+        enqueueDiff(with: otherURL, rightPassword: password)
+        if wasPrompting {
+            // 等密码弹窗完全关闭后再呈现 DiffSheet，避免同一个视图上两个 sheet 切换被忽略。
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                self?.showDiffSheet = true
+            }
+        } else {
+            showDiffSheet = true
+        }
+    }
+
+    public func retryDiffPassword(_ password: String) {
+        guard let otherURL = pendingDiffURL, snapshot != nil else { return }
+        diffPasswordError = nil
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                guard try await self.verifyDiffPassword(password, for: otherURL) else {
+                    self.diffPasswordError = L("密码不正确，请重试。")
+                    return
+                }
+                let secure = SecurePassword(password)
+                self.passwordStore.remember(secure, for: otherURL)
+                self.finishDiffPassword(otherURL: otherURL, password: secure.reveal())
+            } catch is CancellationError {
+                return
+            } catch let error as ArchiveError where error == .incorrectPassword || error == .passwordRequired {
+                self.diffPasswordError = L("密码不正确，请重试。")
+            } catch {
+                self.diffPasswordError = error.localizedDescription
+            }
+        }
+    }
+
+    public func cancelDiffPasswordPrompt() {
+        pendingDiffURL = nil
+        needsDiffPassword = false
+        diffPasswordError = nil
     }
 
     @discardableResult
@@ -469,9 +821,10 @@ public final class AppModel: ObservableObject {
     public func enqueueOperation(
         kind: ArchiveOperationKind,
         title: String,
+        operationID: UUID = UUID(),
         work: @escaping @MainActor (@escaping ArchiveProgressHandler) async throws -> Void
     ) -> UUID {
-        let descriptor = ArchiveOperationDescriptor(kind: kind, title: title)
+        let descriptor = ArchiveOperationDescriptor(id: operationID, kind: kind, title: title)
         operations.append(descriptor)
         queuedOperations.append(QueuedOperation(id: descriptor.id, work: work))
         startNextOperationIfNeeded()
@@ -717,10 +1070,21 @@ public final class AppModel: ObservableObject {
         do {
             let url = try await materializeEntry(entry, snapshot: snapshot)
             guard openEntryGeneration == generation, !Task.isCancelled else { return }
+            // 可执行文件/脚本/安装包等默认取消，避免从归档中双击直接触发危险代码。
+            if ArchiveOpenSafety.requiresConfirmation(fileName: entry.name) {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = L("确认打开可能危险的文件？")
+                alert.informativeText = "\(entry.name)\n" + L("该文件可能是可执行程序或脚本，打开后可能修改系统设置或数据。仅在确认来源可信时才继续。")
+                alert.addButton(withTitle: L("取消"))
+                alert.addButton(withTitle: L("仍然打开"))
+                guard alert.runModal() == .alertSecondButtonReturn else { return }
+            }
+            guard openEntryGeneration == generation, !Task.isCancelled else { return }
             guard NSWorkspace.shared.open(url) else {
                 throw ArchiveError.unsupportedOperation("系统无法打开 \(entry.name)")
             }
-            lastSuccessMessage = "已打开 \(entry.name)"
+            lastSuccessMessage = "\(L("已打开")) \(entry.name) · \(L("临时副本，编辑后不会写回归档；如需保留请另存。"))"
         } catch is CancellationError {
             return
         } catch {
@@ -748,6 +1112,10 @@ public final class AppModel: ObservableObject {
 
         let directory = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        guard ArchiveDiskSpace.hasEnoughSpace(at: directory, neededBytes: entry.size) else {
+            try? FileManager.default.removeItem(at: directory)
+            throw ArchiveError.unsupportedOperation(L("临时目录可用空间不足，无法打开此文件；请先解压到其他位置。"))
+        }
         let destination = directory.appendingPathComponent(entry.name)
         do {
             try await engine.extractEntry(
@@ -787,6 +1155,95 @@ public final class AppModel: ObservableObject {
     private struct PreviewRequest: Equatable {
         let archiveURL: URL
         let entryID: String
+    }
+
+    private struct PendingSmartExtract: Sendable {
+        let archiveURL: URL
+        let destination: URL
+        let options: ArchiveExtractionOptions
+    }
+
+    // MARK: - Finder 智能解压（带密码探测与密码库尝试）
+
+    public func smartExtract(archiveURL: URL, destination: URL) {
+        pendingSmartExtract = PendingSmartExtract(
+            archiveURL: archiveURL,
+            destination: destination,
+            options: .default
+        )
+        errorMessage = nil
+        passwordError = nil
+        let candidates = passwordStore.candidates(for: archiveURL)
+        Task { [weak self] in
+            await self?.performSmartExtract(candidates: candidates)
+        }
+    }
+
+    private func performSmartExtract(candidates: [SecurePassword]) async {
+        guard let request = pendingSmartExtract else { return }
+        for candidate in candidates {
+            do {
+                try await runSmartExtract(request, password: candidate.reveal())
+                return
+            } catch is CancellationError {
+                return
+            } catch let error as ArchiveError where error == .incorrectPassword || error == .passwordRequired {
+                continue
+            } catch {
+                failSmartExtract(error, request: request)
+                return
+            }
+        }
+        do {
+            let entries = try await engine.listArchive(at: request.archiveURL, password: nil)
+            guard pendingSmartExtract?.archiveURL == request.archiveURL else { return }
+            if entries.contains(where: \.isEncrypted) {
+                promptSmartExtractPassword(for: request)
+                return
+            }
+            try await runSmartExtract(request, password: nil)
+        } catch is CancellationError {
+            return
+        } catch let error as ArchiveError where error == .passwordRequired || error == .incorrectPassword {
+            promptSmartExtractPassword(for: request)
+        } catch {
+            failSmartExtract(error, request: request)
+        }
+    }
+
+    private func promptSmartExtractPassword(for request: PendingSmartExtract) {
+        guard pendingSmartExtract?.archiveURL == request.archiveURL else { return }
+        pendingArchiveURL = request.archiveURL
+        passwordError = nil
+        needsPassword = true
+    }
+
+    private func runSmartExtract(_ request: PendingSmartExtract, password: String?) async throws {
+        let result = try await JuanshuAutomationSupport.extract(
+            archiveURL: request.archiveURL,
+            password: password,
+            destinationDirectory: request.destination,
+            options: request.options
+        )
+        guard pendingSmartExtract?.archiveURL == request.archiveURL else { return }
+        if let password, !password.isEmpty {
+            passwordStore.remember(SecurePassword(password), for: request.archiveURL)
+        }
+        pendingSmartExtract = nil
+        needsPassword = false
+        passwordError = nil
+        pendingArchiveURL = nil
+        lastSuccessMessage = L("已智能解压到") + " \(result.finalURL.lastPathComponent)"
+        reveal(result.finalURL)
+    }
+
+    private func failSmartExtract(_ error: Error, request: PendingSmartExtract) {
+        guard pendingSmartExtract?.archiveURL == request.archiveURL else { return }
+        pendingSmartExtract = nil
+        needsPassword = false
+        passwordError = nil
+        pendingArchiveURL = nil
+        errorMessage = error.localizedDescription
     }
 
     private func loadArchive(

@@ -303,9 +303,9 @@ public enum ArchiveFormat: String, Codable, Sendable, CaseIterable, Identifiable
 }
 
 public struct ArchiveEntry: Identifiable, Hashable, Sendable {
-    /// 展示给用户的路径（可能已按文件名编码还原）。
+    /// 展示给用户的路径（已按文件名编码还原并规范化分隔符与 `./` 前缀）。
     public let path: String
-    /// 7zz 识别的原始路径；仅当编码转换发生时与 `path` 不同，传给引擎时必须使用它。
+    /// 7zz 识别的原始路径；当编码还原或路径规范化导致与 `path` 不同时保存，传给引擎时必须使用它。
     public let rawPath: String?
     public let isDirectory: Bool
     public let size: UInt64

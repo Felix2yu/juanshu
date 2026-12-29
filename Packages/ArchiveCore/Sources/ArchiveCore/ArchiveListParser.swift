@@ -202,7 +202,10 @@ public enum ArchiveListParser {
             seenRawPaths.reserveCapacity(records.count)
 
             for item in records {
-                let displayPath = resolvedEncoding == .utf8 ? item.rawPath : resolvedEncoding.decode(rawPath: item.rawPath)
+                let decodedPath = resolvedEncoding == .utf8 ? item.rawPath : resolvedEncoding.decode(rawPath: item.rawPath)
+                // 展示路径统一斜杠并去掉 `./` 前缀，避免 Windows ZIP / 带 `./` 的 TAR 在
+                // 浏览、解压映射与 diff 中与普通路径对不上；传给 7zz 的原始路径保留在 rawPath。
+                let displayPath = ArchivePathValidator.normalizedDisplayPath(decodedPath)
                 guard seenPaths.insert(displayPath).inserted else { throw ArchiveError.duplicatePath(displayPath) }
                 guard seenRawPaths.insert(item.rawPath).inserted else { throw ArchiveError.duplicatePath(item.rawPath) }
 

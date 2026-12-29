@@ -12,6 +12,8 @@ struct NewArchiveSheet: View {
     @State private var compressionLevel = 6
     @State private var inputURLs: [URL] = []
     @State private var outputName = L("新建归档")
+    @State private var separateArchives = false
+    @State private var separateCollisionPolicy: SeparateCreationCollisionPolicy = .autoRename
     @State private var usePassword = false
     @State private var password = ""
     @State private var encryptHeaders = true
@@ -91,8 +93,27 @@ struct NewArchiveSheet: View {
 
                     inputSection
 
-                    TextField(L("归档名称"), text: $outputName)
-                        .textFieldStyle(.roundedBorder)
+                    if inputURLs.count > 1 {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Toggle(L("每个选中项分别创建独立归档"), isOn: $separateArchives)
+                            if separateArchives {
+                                Picker(L("目标归档已存在时"), selection: $separateCollisionPolicy) {
+                                    ForEach(SeparateCreationCollisionPolicy.allCases) { policy in
+                                        Text(L(policy.displayName)).tag(policy)
+                                    }
+                                }
+                                .pickerStyle(.menu)
+                                Text(L("每个文件或文件夹各自生成一个归档；单项失败不会中断其余项目。"))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+
+                    if !separateArchives {
+                        TextField(L("归档名称"), text: $outputName)
+                            .textFieldStyle(.roundedBorder)
+                    }
 
                     if let capabilities {
                         optionsSection(capabilities)
@@ -140,7 +161,7 @@ struct NewArchiveSheet: View {
                 Button(L("取消")) { dismiss() }
                 Button(action: create) {
                     if isCreating { ProgressView().controlSize(.small) }
-                    else { Text(L("选择位置并创建")) }
+                    else { Text(separateArchives ? L("选择目标文件夹并创建") : L("选择位置并创建")) }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!canCreate)
@@ -149,7 +170,10 @@ struct NewArchiveSheet: View {
             .padding(.vertical, 16)
         }
         .frame(width: 720, height: 700)
-        .onChange(of: inputURLs) { _, _ in inspectInputs() }
+        .onChange(of: inputURLs) { _, urls in
+            if urls.count <= 1 { separateArchives = false }
+            inspectInputs()
+        }
         .onChange(of: filterRules) { _, _ in inspectInputs() }
         .onChange(of: excludeMetadata) { _, _ in inspectInputs() }
     }
@@ -350,8 +374,9 @@ struct NewArchiveSheet: View {
 
     private var canCreate: Bool {
         guard !isCreating, !inputURLs.isEmpty,
-              !outputName.trimmingCharacters(in: .whitespaces).isEmpty,
-              !usePassword || !password.isEmpty,
+              !usePassword || !password.isEmpty else { return false }
+        if separateArchives && inputURLs.count > 1 { return true }
+        guard !outputName.trimmingCharacters(in: .whitespaces).isEmpty,
               let manifest else { return false }
         if format.isSingleStream {
             return manifest.includedFileCount == 1 && manifest.included.allSatisfy { !$0.isDirectory }
@@ -415,7 +440,6 @@ struct NewArchiveSheet: View {
     }
 
     private func create() {
-        guard let outputURL = FileDialogs.chooseOutput(defaultName: outputName, fileExtension: effectiveExtension) else { return }
         guard let caps = capabilities else { return }
         isCreating = true
         errorMessage = nil
@@ -434,6 +458,25 @@ struct NewArchiveSheet: View {
             filters: filterRuleSet,
             testAfterCreation: testAfterCreation
         )
+        if separateArchives {
+            guard let directory = FileDialogs.chooseDestinationDirectory(title: L("选择分别压缩的目标文件夹")) else {
+                isCreating = false
+                return
+            }
+            model.enqueueSeparateCreation(
+                format: format,
+                inputURLs: inputURLs,
+                destinationDirectory: directory,
+                collisionPolicy: separateCollisionPolicy,
+                options: options
+            )
+            dismiss()
+            return
+        }
+        guard let outputURL = FileDialogs.chooseOutput(defaultName: outputName, fileExtension: effectiveExtension) else {
+            isCreating = false
+            return
+        }
         model.enqueueCreation(
             format: format,
             inputURLs: inputURLs,

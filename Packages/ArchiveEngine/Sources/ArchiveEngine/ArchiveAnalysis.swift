@@ -192,7 +192,9 @@ extension SevenZipEngine {
         return ArchiveGrepResult(matches: matches, scannedEntries: scannedEntries, truncated: truncated)
     }
 
-    /// 条目级哈希清单：CRC32 直接取自列表，SHA-256 按需流式计算。
+    /// 条目级哈希清单：CRC32 直接取自列表，SHA-256 按需读取。
+    /// 用有界并发进程池（最多 4 个 7zz 子进程）替代逐条串行启动，避免大归档条目多时卡顿，
+    /// 同时避免一次拉起过量子进程；结果仍按归档条目顺序返回。
     public func entryDigests(
         at url: URL,
         password: String?,
@@ -206,24 +208,60 @@ extension SevenZipEngine {
         if let entries { listing = entries }
         else { listing = try await listArchive(at: resolvedURL, password: password) }
         let files = listing.filter { !$0.isDirectory && !$0.isMetadata && !$0.isSymbolicLink }
-        var digests: [ArchiveEntryDigest] = []
-        digests.reserveCapacity(files.count)
-        for (index, entry) in files.enumerated() {
-            try Task.checkCancellation()
-            var sha256: String?
-            if includeSHA256, entry.size <= maximumEntrySize {
-                let data = try await readEntryData(entry, from: resolvedURL, password: password, maximumSize: maximumEntrySize)
-                sha256 = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        guard !files.isEmpty else { return [] }
+
+        let maxConcurrent = 4
+        var digests = [ArchiveEntryDigest?](repeating: nil, count: files.count)
+        var nextIndex = 0
+        var completed = 0
+        let total = files.count
+
+        try await withThrowingTaskGroup(of: (Int, ArchiveEntryDigest).self) { group in
+            let seeded = min(maxConcurrent, total)
+            while nextIndex < seeded {
+                let index = nextIndex
+                let entry = files[index]
+                group.addTask {
+                    var sha256: String?
+                    if includeSHA256, entry.size <= maximumEntrySize {
+                        let data = try await self.readEntryData(
+                            entry, from: resolvedURL, password: password, maximumSize: maximumEntrySize
+                        )
+                        sha256 = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                    }
+                    return (index, ArchiveEntryDigest(
+                        path: entry.path, size: entry.size, crc32: entry.crc32, sha256: sha256
+                    ))
+                }
+                nextIndex += 1
             }
-            digests.append(
-                ArchiveEntryDigest(path: entry.path, size: entry.size, crc32: entry.crc32, sha256: sha256)
-            )
-            onProgress?(ArchiveProgress(fractionCompleted: Double(index + 1) / Double(max(1, files.count))))
+            while let (index, digest) = try await group.next() {
+                digests[index] = digest
+                completed += 1
+                onProgress?(ArchiveProgress(fractionCompleted: Double(completed) / Double(max(1, total))))
+                if nextIndex < total {
+                    let next = nextIndex
+                    let entry = files[next]
+                    group.addTask {
+                        var sha256: String?
+                        if includeSHA256, entry.size <= maximumEntrySize {
+                            let data = try await self.readEntryData(
+                                entry, from: resolvedURL, password: password, maximumSize: maximumEntrySize
+                            )
+                            sha256 = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                        }
+                        return (next, ArchiveEntryDigest(
+                            path: entry.path, size: entry.size, crc32: entry.crc32, sha256: sha256
+                        ))
+                    }
+                    nextIndex += 1
+                }
+            }
         }
-        return digests
+        return digests.compactMap { $0 }
     }
 
-    /// 比较两个归档的条目差异；大小与 CRC 都相同时按 SHA-256 复核内容。
+    /// 比较两个归档的条目差异；CRC32 不可用（缺失或 AE-2 加密 ZIP 常见全零）时回退到内容比较。
     public func diffArchives(
         left leftURL: URL,
         right rightURL: URL,
@@ -232,9 +270,11 @@ extension SevenZipEngine {
         verifyContent: Bool = true,
         onProgress: ArchiveProgressHandler? = nil
     ) async throws -> ArchiveDiffResult {
-        let leftEntries = try await listArchive(at: leftURL, password: leftPassword)
+        let leftResolved = try Self.resolveVolumeSet(for: leftURL)
+        let rightResolved = try Self.resolveVolumeSet(for: rightURL)
+        let leftEntries = try await listArchive(at: leftResolved, password: leftPassword)
             .filter { !$0.isDirectory && !$0.isMetadata }
-        let rightEntries = try await listArchive(at: rightURL, password: rightPassword)
+        let rightEntries = try await listArchive(at: rightResolved, password: rightPassword)
             .filter { !$0.isDirectory && !$0.isMetadata }
         let leftMap = Dictionary(uniqueKeysWithValues: leftEntries.map { ($0.path, $0) })
         let rightMap = Dictionary(uniqueKeysWithValues: rightEntries.map { ($0.path, $0) })
@@ -257,12 +297,17 @@ extension SevenZipEngine {
             case (let l?, let r?):
                 if l.size != r.size {
                     change = .modified
-                } else if let lCRC = l.crc32, let rCRC = r.crc32,
-                          !lCRC.isEmpty, !rCRC.isEmpty {
-                    change = lCRC.uppercased() == rCRC.uppercased() ? .unchanged : .modified
+                } else if ArchiveChecksum.isUsableCRC32(l.crc32),
+                          ArchiveChecksum.isUsableCRC32(r.crc32) {
+                    change = l.crc32!.uppercased() == r.crc32!.uppercased() ? .unchanged : .modified
                 } else if verifyContent {
-                    let lData = try await readEntryData(l, from: Self.resolveVolumeSet(for: leftURL), password: leftPassword, maximumSize: 64 * 1024 * 1024)
-                    let rData = try await readEntryData(r, from: Self.resolveVolumeSet(for: rightURL), password: rightPassword, maximumSize: 64 * 1024 * 1024)
+                    // AE-2 加密 ZIP 的 CRC 为 00000000，必须解密后逐字节比较，否则同大小不同内容会被误判为未变。
+                    let limit = max(UInt64(64 * 1024 * 1024), l.size)
+                    guard limit <= 512 * 1024 * 1024 else {
+                        throw ArchiveError.unsupportedOperation("文件过大且缺少可用 CRC，无法逐字节比较：\(path)")
+                    }
+                    let lData = try await readEntryData(l, from: leftResolved, password: leftPassword, maximumSize: limit)
+                    let rData = try await readEntryData(r, from: rightResolved, password: rightPassword, maximumSize: limit)
                     change = lData == rData ? .unchanged : .modified
                 } else {
                     change = .unchanged

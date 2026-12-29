@@ -64,6 +64,22 @@ public enum ArchivePathValidator {
         guard !components.isEmpty else { throw ArchiveError.unsafeSymbolicLink(path) }
     }
 
+    /// 规范化展示路径：Windows 工具生成的 ZIP 可能使用反斜杠分隔，部分 TAR 条目带 `./` 前缀。
+    /// 仅做展示层归一（`\` → `/`、去掉 `.` 分量与重复斜杠），不折叠 `..`、不剥离前导 `/`，
+    /// 非法路径仍交给 `validate` 拒绝。传回 7zz 的原始路径由 `ArchiveEntry.rawPath` 保留。
+    public static func normalizedDisplayPath(_ path: String) -> String {
+        guard !path.isEmpty else { return path }
+        let replaced = path.replacingOccurrences(of: "\\", with: "/")
+        let isAbsolute = replaced.hasPrefix("/")
+        let parts = replaced
+            .split(separator: "/", omittingEmptySubsequences: true)
+            .map(String.init)
+            .filter { $0 != "." }
+        guard !parts.isEmpty else { return path }
+        let joined = parts.joined(separator: "/")
+        return isAbsolute ? "/" + joined : joined
+    }
+
     /// 规范化用户在删除/重命名/添加时传入的归档内路径：去掉 `./` 与重复斜杠，
     /// 但绝不把 `..` 折叠成合法路径，避免把修改命令变成路径穿越。
     public static func normalizedArchivePath(_ path: String) throws -> String {

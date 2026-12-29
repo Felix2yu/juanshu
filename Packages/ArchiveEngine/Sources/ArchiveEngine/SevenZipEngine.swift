@@ -165,12 +165,13 @@ public actor SevenZipEngine: ArchiveEngine {
             try await extractAll(from: archiveURL, password: password, to: destinationURL, options: options, onProgress: onProgress)
             return
         }
-        let normalized = try paths.map { try ArchivePathValidator.normalizedArchivePath($0) }
+        // `paths` 是来自归档列表的 7zz 原始路径（enginePath），必须原样传给 7zz：
+        // 带 `./` 前缀的 TAR 条目或反斜杠分隔的 Windows ZIP 条目用规范化路径会匹配不到。
         try await performExtraction(
             from: archiveURL,
             password: password,
             to: destinationURL,
-            paths: normalized,
+            paths: paths,
             options: options,
             onProgress: onProgress
         )

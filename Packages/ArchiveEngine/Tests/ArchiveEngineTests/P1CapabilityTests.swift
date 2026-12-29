@@ -146,6 +146,90 @@ struct P1CapabilityTests {
         }
     }
 
+    @Test func encryptedZipWithZeroCrcIsComparedByContent() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let engine = SevenZipEngine(executableURL: sevenZipURL())
+        let leftRoot = directory.appendingPathComponent("a/payload", isDirectory: true)
+        let rightRoot = directory.appendingPathComponent("b/payload", isDirectory: true)
+        for root in [leftRoot, rightRoot] {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        }
+        try "AAAA".write(to: leftRoot.appendingPathComponent("same.txt"), atomically: true, encoding: .utf8)
+        try "AAAA".write(to: rightRoot.appendingPathComponent("same.txt"), atomically: true, encoding: .utf8)
+        // 同长度但内容不同：AE-2 加密 ZIP 的 CRC 是全零，必须解密后比较才不会误判。
+        try "1234".write(to: leftRoot.appendingPathComponent("changed.txt"), atomically: true, encoding: .utf8)
+        try "5678".write(to: rightRoot.appendingPathComponent("changed.txt"), atomically: true, encoding: .utf8)
+
+        let left = directory.appendingPathComponent("left.zip")
+        let right = directory.appendingPathComponent("right.zip")
+        for (root, output) in [(leftRoot, left), (rightRoot, right)] {
+            _ = try await engine.createArchive(
+                format: .zip, inputURLs: [root], outputURL: output,
+                options: ArchiveCreationOptions(
+                    compressionLevel: 0, password: "secret", testAfterCreation: false
+                ),
+                onProgress: nil
+            )
+        }
+        let entries = try await engine.listArchive(at: left, password: "secret")
+        // 确认这是会触发问题的 AE-2 场景：所有 CRC 要么缺失要么全零。
+        #expect(entries.filter { !$0.isDirectory }.allSatisfy {
+            !ArchiveChecksum.isUsableCRC32($0.crc32)
+        })
+
+        let diff = try await engine.diffArchives(
+            left: left, right: right, leftPassword: "secret", rightPassword: "secret"
+        )
+        #expect(diff.modifiedCount == 1)
+        #expect(diff.unchangedCount == 1)
+        #expect(diff.entries.first { $0.path.hasSuffix("changed.txt") }?.change == .modified)
+        #expect(diff.entries.first { $0.path.hasSuffix("same.txt") }?.change == .unchanged)
+
+        await #expect(throws: ArchiveError.incorrectPassword) {
+            _ = try await engine.diffArchives(
+                left: left, right: right, leftPassword: "secret", rightPassword: "wrong"
+            )
+        }
+    }
+
+    @Test func tarWithDotPrefixUsesNormalizedDisplayPathAndRawEnginePath() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let root = directory.appendingPathComponent("root", isDirectory: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("dir"), withIntermediateDirectories: true)
+        try "dot-content".write(to: root.appendingPathComponent("dir/a.txt"), atomically: true, encoding: .utf8)
+        try "other".write(to: root.appendingPathComponent("dir/b.txt"), atomically: true, encoding: .utf8)
+        let archive = directory.appendingPathComponent("dot.tar")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+        process.arguments = ["-cf", archive.path, "-C", root.path, "./dir"]
+        process.environment = ["COPYFILE_DISABLE": "1", "PATH": "/usr/bin:/bin"]
+        try process.run()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+
+        let engine = SevenZipEngine(executableURL: sevenZipURL())
+        let entries = try await engine.listArchive(at: archive, password: nil)
+        let target = try #require(entries.first { $0.path == "dir/a.txt" })
+        #expect(target.enginePath == "./dir/a.txt")
+
+        // 调用方传展示路径（不带 ./）也应能选中并正确解出。
+        let destination = directory.appendingPathComponent("out", isDirectory: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        _ = try await ArchiveExtractor(engine: engine).extract(
+            archiveURL: archive,
+            entries: entries,
+            password: nil,
+            destinationDirectory: destination,
+            options: .default,
+            selectedPaths: ["dir/a.txt"],
+            onProgress: nil
+        )
+        let extracted = destination.appendingPathComponent("dir/a.txt")
+        #expect(try String(contentsOf: extracted, encoding: .utf8) == "dot-content")
+    }
+
     private func makeTemporaryDirectory() throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
