@@ -209,6 +209,11 @@ public actor SevenZipEngine: ArchiveEngine {
             try Task.checkCancellation()
             if pipeline.exitCode != 0 {
                 let failure = Self.failureResult(pipeline)
+                if Self.restoreIgnoredDangerousLinks(from: failure, to: destinationURL) {
+                    try ArchivePathValidator.validateExtractedTree(at: destinationURL)
+                    onProgress?(estimator.finish())
+                    return
+                }
                 if options.keepBroken, let partial = try Self.applySalvage(failure, to: destinationURL) {
                     throw partial
                 }
@@ -234,6 +239,11 @@ public actor SevenZipEngine: ArchiveEngine {
         )
         try Task.checkCancellation()
         if result.exitCode != 0 {
+            if Self.restoreIgnoredDangerousLinks(from: result, to: destinationURL) {
+                try ArchivePathValidator.validateExtractedTree(at: destinationURL)
+                onProgress?(estimator.finish())
+                return
+            }
             if options.keepBroken, let partial = try Self.applySalvage(result, to: destinationURL) {
                 throw partial
             }
@@ -241,6 +251,70 @@ public actor SevenZipEngine: ArchiveEngine {
         }
         try ArchivePathValidator.validateExtractedTree(at: destinationURL)
         onProgress?(estimator.finish())
+    }
+
+    private static let ignoredDangerousLinkPrefix = "ERROR: Dangerous link via another link was ignored : "
+
+    /// 7zz 26 会拒绝创建「目标路径经过另一个符号链接」的链接（如 macOS framework 的
+    /// `Sparkle -> Versions/Current/Sparkle`，其中 `Versions/Current -> A`），跳过该链接并以退出码 2 结束。
+    /// 这属于正常的 .app 包结构；仅当全部错误都是这类被忽略的链接时，按现有安全规则校验后补建链接。
+    private static func restoreIgnoredDangerousLinks(from result: ProcessResult, to destinationURL: URL) -> Bool {
+        var links: [(path: String, target: String)] = []
+        var hasOtherErrors = false
+        for rawLine in result.standardErrorText.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            if line.hasPrefix(ignoredDangerousLinkPrefix) {
+                let body = String(line.dropFirst(ignoredDangerousLinkPrefix.count))
+                guard let separator = body.range(of: " : ") else {
+                    hasOtherErrors = true
+                    continue
+                }
+                let path = String(body[..<separator.lowerBound])
+                let target = String(body[separator.upperBound...])
+                guard !path.isEmpty, !target.isEmpty else {
+                    hasOtherErrors = true
+                    continue
+                }
+                links.append((path, target))
+            } else if line.contains("ERROR:") {
+                hasOtherErrors = true
+            }
+        }
+        guard !links.isEmpty, !hasOtherErrors else { return false }
+
+        let fileManager = FileManager.default
+        do {
+            for link in links {
+                let normalized = try ArchivePathValidator.normalizedArchivePath(link.path)
+                let parent = Array(normalized.split(separator: "/").map(String.init).dropLast())
+                try ArchivePathValidator.validateSymbolicLinkTarget(
+                    link.target, relativeToParent: parent, path: normalized
+                )
+                let linkURL = destinationURL.appendingPathComponent(normalized, isDirectory: false)
+                var info = stat()
+                let exists = linkURL.path.withCString { lstat($0, &info) } == 0
+                if exists {
+                    // 7zz 跳过链接时会留下 0 字节占位文件；同名非空文件或真实目录一律不覆盖。
+                    let isSymlink = info.st_mode & S_IFMT == S_IFLNK
+                    if isSymlink {
+                        guard try fileManager.destinationOfSymbolicLink(atPath: linkURL.path) == link.target else {
+                            return false
+                        }
+                        continue
+                    }
+                    guard info.st_mode & S_IFMT == S_IFREG, info.st_size == 0 else { return false }
+                    try fileManager.removeItem(at: linkURL)
+                }
+                try fileManager.createDirectory(
+                    at: linkURL.deletingLastPathComponent(), withIntermediateDirectories: true
+                )
+                try fileManager.createSymbolicLink(atPath: linkURL.path, withDestinationPath: link.target)
+            }
+        } catch {
+            return false
+        }
+        return true
     }
 
     /// 抢救模式：7zz 遇到坏条目仍会解出其余文件（退出码 2、stderr 含 `ERROR: Data Error : <path>`）。

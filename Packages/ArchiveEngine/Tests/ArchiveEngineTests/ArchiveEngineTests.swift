@@ -105,6 +105,40 @@ struct SevenZipEngineTests {
         }
     }
 
+    @Test func zipWithSymbolicLinkChainedThroughDirectoryLinkExtracts() async throws {
+        // 典型 .app framework 结构：Sparkle -> Versions/Current/Sparkle，Versions/Current -> A。
+        // 7zz 26 会把这些链接视为「经过另一个链接的危险链接」跳过，引擎需要在校验后补建。
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = directory.appendingPathComponent("App.framework", isDirectory: true)
+        let version = root.appendingPathComponent("Versions/A", isDirectory: true)
+        try FileManager.default.createDirectory(at: version, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try "binary".write(to: version.appendingPathComponent("Sparkle"), atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(
+            atPath: root.appendingPathComponent("Versions/Current").path,
+            withDestinationPath: "A"
+        )
+        try FileManager.default.createSymbolicLink(
+            atPath: root.appendingPathComponent("Sparkle").path,
+            withDestinationPath: "Versions/Current/Sparkle"
+        )
+
+        let archive = directory.appendingPathComponent("sample.zip")
+        _ = try runCommand("/usr/bin/zip", arguments: ["-qry", archive.path, root.lastPathComponent], currentDirectoryURL: directory)
+        let engine = SevenZipEngine(executableURL: sevenZipExecutableURL())
+        let entries = try await engine.listArchive(at: archive, password: nil)
+
+        let result = try await ArchiveExtractor(engine: engine).extract(
+            archiveURL: archive,
+            entries: entries,
+            password: nil,
+            destinationDirectory: directory
+        )
+        let extractedLink = result.finalURL.appendingPathComponent("Sparkle")
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: extractedLink.path) == "Versions/Current/Sparkle")
+        #expect(try String(contentsOf: result.finalURL.appendingPathComponent("Versions/Current/Sparkle"), encoding: .utf8) == "binary")
+    }
+
     @Test func creatingArchivePreservesRelativeSymbolicLinks() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let root = directory.appendingPathComponent("App.framework", isDirectory: true)
