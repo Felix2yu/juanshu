@@ -11,6 +11,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     private var windows: [NSWindow: AppModel] = [:]
     private var pendingURL: URL?
     private var pendingCreationURLs: [URL] = []
+    private var pendingOpenURLs: [URL] = []
+    private var hasFinishedLaunching = false
 
     private var keyModel: AppModel? {
         let window = NSApp.keyWindow ?? NSApp.mainWindow
@@ -38,15 +40,24 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in }
         AppSettings.shared.applyAppearance()
         AppSettings.shared.applyLanguage()
+        hasFinishedLaunching = true
+        // 双击归档启动时，open urls 可能先于本回调到达；统一在此处理，避免再补开一个空白窗口。
+        let queuedURLs = pendingOpenURLs
+        pendingOpenURLs.removeAll()
+        if !queuedURLs.isEmpty {
+            handleIncomingURLs(queuedURLs)
+        }
         if let pendingURL {
             openNewWindow(archiveURL: pendingURL)
             self.pendingURL = nil
-        } else if !pendingCreationURLs.isEmpty {
-            let model = openNewWindow()
+        }
+        if !pendingCreationURLs.isEmpty {
+            let model = keyModel ?? openNewWindow()
             model.newArchiveInputURLs = pendingCreationURLs
             model.showNewArchive = true
             pendingCreationURLs.removeAll()
-        } else {
+        }
+        if windows.isEmpty {
             _ = openNewWindow()
         }
     }
@@ -103,6 +114,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     }
 
     public func application(_ application: NSApplication, open urls: [URL]) {
+        guard hasFinishedLaunching else {
+            pendingOpenURLs.append(contentsOf: urls)
+            return
+        }
+        handleIncomingURLs(urls)
+    }
+
+    private func handleIncomingURLs(_ urls: [URL]) {
         if let url = urls.first(where: { $0.scheme?.lowercased() == "juanshu" }) {
             handleAutomationURL(url)
             return
