@@ -12,7 +12,7 @@ CONFIGURATION="${CONFIGURATION:-Release}"
 DERIVED_DATA="$ROOT/.build/derived"
 
 for tool in xcodebuild xcodegen python3; do
-  command -v "$tool" >/dev/null 2>&1 || die "未找到 $tool，请安装完整 Xcode 与 XcodeGen。"
+  command -v "$tool" >/dev/null 2>&1 || die "未找到 ${tool}，请安装完整 Xcode 与 XcodeGen。"
 done
 xcodebuild -version >/dev/null 2>&1 || die "xcodebuild 不可用（当前可能只有 Command Line Tools）。请安装完整 Xcode 并执行 sudo xcode-select -s /Applications/Xcode.app。"
 

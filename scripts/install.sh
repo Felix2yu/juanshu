@@ -21,7 +21,7 @@ BUNDLE_ID="com.juanshu.Juanshu"
 
 for tool in xcodebuild xcodegen codesign pluginkit mdimport security ditto; do
   if ! command -v "$tool" >/dev/null 2>&1; then
-    echo "错误：未找到 $tool。" >&2
+    echo "错误：未找到 ${tool}。" >&2
     exit 1
   fi
 done
@@ -37,7 +37,7 @@ if [ -z "${CODESIGN_IDENTITY}" ]; then
   exit 1
 fi
 
-echo "==> 构建 $APP_NAME ($CONFIGURATION，先用 ad-hoc 构建，随后用开发者证书重签)"
+echo "==> 构建 $APP_NAME (${CONFIGURATION}，先用 ad-hoc 构建，随后用开发者证书重签)"
 "$ROOT/scripts/build.sh"
 
 SOURCE_APP="$ROOT/.build/derived/Build/Products/$CONFIGURATION/$APP_BUNDLE"
